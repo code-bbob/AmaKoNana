@@ -2,7 +2,9 @@ import datetime
 from django.test import TestCase
 from alltransactions.models import EmployeeTransactions
 from alltransactions.serializers import EmployeeTransactionSerializer
+from alltransactions.set_bonus import compute_set_summary, calculate_set_bonuses
 from allinventory.models import IncentiveProduct
+from attendance.date_utils import bs_to_ad
 from enterprise.models import Employee, Enterprise
 from rest_framework.exceptions import ValidationError
 
@@ -12,8 +14,8 @@ class EmployeeTransactionSerializerTestCase(TestCase):
         self.enterprise = Enterprise.objects.create(name="Test Enterprise")
         
         # Create two Employee instances linked to the enterprise
-        self.employee1 = Employee.objects.create(name="Employee A", due=500, enterprise=self.enterprise)
-        self.employee2 = Employee.objects.create(name="Employee B", due=300, enterprise=self.enterprise)
+        self.employee1 = Employee.objects.create(name="Employee A", due=500, enterprise=self.enterprise, employee_code="E-A")
+        self.employee2 = Employee.objects.create(name="Employee B", due=300, enterprise=self.enterprise, employee_code="E-B")
         
         # Common transaction data for tests (using IDs is fine when using the serializer)
         self.transaction_data = {
@@ -42,8 +44,8 @@ class EmployeeTransactionSerializerTestCase(TestCase):
         Test creating a transaction for a employee whose due is initially None.
         In that case, due should become negative the transaction amount.
         """
-        # Create a employee with no initial due value
-        employee_no_due = Employee.objects.create(name="Employee C", due=None, enterprise=self.enterprise)
+        # Create a employee with a zero initial due value
+        employee_no_due = Employee.objects.create(name="Employee C", due=0, enterprise=self.enterprise)
         data = self.transaction_data.copy()
         data['employee'] = employee_no_due.id
         data['amount'] = 150
@@ -198,6 +200,7 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
     def setUp(self):
         self.enterprise = Enterprise.objects.create(name="Test Enterprise")
         self.employee = Employee.objects.create(name="Emp A", due=0, enterprise=self.enterprise, employee_code="E001")
+        self.employee2 = Employee.objects.create(name="Emp B", due=0, enterprise=self.enterprise, employee_code="E002")
         self.set_product = IncentiveProduct.objects.create(
             name="Product A", rate=100, is_set=True, set_bonus=50, enterprise=self.enterprise
         )
@@ -207,11 +210,13 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
         self.normal_product = IncentiveProduct.objects.create(
             name="Product B", rate=100, is_set=False, enterprise=self.enterprise
         )
+        # Fixed BS year for deterministic month bucketing
+        self.bs_year = 2080
 
-    def _incentive_data(self, details, amount):
+    def _incentive_data(self, details, amount, tx_date=None, employee=None):
         return {
-            'date': datetime.date.today(),
-            'employee': self.employee.pk,
+            'date': tx_date or datetime.date.today(),
+            'employee': (employee or self.employee).pk,
             'amount': amount,
             'enterprise': self.enterprise.pk,
             'employee_type': 'incentive',
@@ -219,7 +224,10 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
             'employee_transaction_details': details,
         }
 
-    def test_create_set_product_transaction_posts_bonus(self):
+    def _bs_date(self, bs_month, bs_day=1):
+        return bs_to_ad(self.bs_year, bs_month, bs_day)
+
+    def test_create_set_product_transaction_does_not_post_bonus(self):
         data = self._incentive_data([
             {'bill_no': '123', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
         ], 300)
@@ -227,15 +235,12 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
         tx = serializer.save()
 
-        bonuses = tx.bonus_transactions.all()
-        self.assertEqual(bonuses.count(), 1)
-        bonus = bonuses.first()
-        self.assertEqual(bonus.amount, 150)  # 50 * 3
-        self.assertIn("123", bonus.desc)
-        self.assertEqual(bonus.transaction_type, "Salary Credited")
+        # No equivalent set-bonus transaction is posted immediately
+        self.assertEqual(tx.bonus_transactions.count(), 0)
+        self.assertEqual(EmployeeTransactions.objects.count(), 1)
 
         self.employee.refresh_from_db()
-        self.assertEqual(self.employee.due, 300 + 150)
+        self.assertEqual(self.employee.due, 300)
 
     def test_no_bonus_for_non_set_products(self):
         data = self._incentive_data([
@@ -249,50 +254,28 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
         self.employee.refresh_from_db()
         self.assertEqual(self.employee.due, 100)
 
-    def test_multiple_sets_aggregate_into_single_bonus(self):
-        data = self._incentive_data([
-            {'bill_no': '111', 'product': self.set_product.pk, 'quantity': 2, 'rate': 100, 'total': 200},
-            {'bill_no': '222', 'product': self.other_set.pk, 'quantity': 5, 'rate': 80, 'total': 400},
-        ], 600)
-        serializer = EmployeeTransactionSerializer(data=data)
-        self.assertTrue(serializer.is_valid(), serializer.errors)
-        tx = serializer.save()
-
-        bonuses = tx.bonus_transactions.all()
-        self.assertEqual(bonuses.count(), 1)
-        self.assertEqual(bonuses.first().amount, 50 * 2 + 20 * 5)  # 200
-        self.assertIn("111", bonuses.first().desc)
-        self.assertIn("222", bonuses.first().desc)
-
-        self.employee.refresh_from_db()
-        self.assertEqual(self.employee.due, 600 + 200)
-
-    def test_delete_parent_reverses_bonus_flow(self):
+    def test_delete_parent_does_not_reverse_any_bonus(self):
         data = self._incentive_data([
             {'bill_no': '123', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
         ], 300)
         serializer = EmployeeTransactionSerializer(data=data)
         self.assertTrue(serializer.is_valid(), serializer.errors)
         tx = serializer.save()
-        tx_id = tx.pk
 
         self.employee.refresh_from_db()
-        self.assertEqual(self.employee.due, 450)
-        self.assertEqual(EmployeeTransactions.objects.filter(bonus_for_id=tx_id).count(), 1)
+        self.assertEqual(self.employee.due, 300)
 
         tx.delete()
-        self.assertEqual(EmployeeTransactions.objects.filter(bonus_for_id=tx_id).count(), 0)
         self.employee.refresh_from_db()
         self.assertEqual(self.employee.due, 0)
 
-    def test_update_regenerates_bonus_from_new_details(self):
+    def test_update_details_does_not_post_bonus(self):
         data = self._incentive_data([
             {'bill_no': '123', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
         ], 300)
         serializer = EmployeeTransactionSerializer(data=data)
         self.assertTrue(serializer.is_valid(), serializer.errors)
         tx = serializer.save()
-        self.assertEqual(tx.bonus_transactions.count(), 1)
 
         update_data = self._incentive_data([
             {'bill_no': '999', 'product': self.set_product.pk, 'quantity': 1, 'rate': 100, 'total': 100},
@@ -301,45 +284,154 @@ class EmployeeTransactionSetBonusTestCase(TestCase):
         self.assertTrue(update_serializer.is_valid(), update_serializer.errors)
         tx = update_serializer.save()
 
-        bonuses = tx.bonus_transactions.all()
-        self.assertEqual(bonuses.count(), 1)
-        self.assertEqual(bonuses.first().amount, 50)
-        self.assertIn("999", bonuses.first().desc)
-        self.assertNotIn("123", bonuses.first().desc)
+        self.assertEqual(tx.bonus_transactions.count(), 0)
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.due, 100)
+
+    def test_compute_set_summary_groups_sets_by_bs_month(self):
+        # Baisakh: 3 sets => 150 bonus
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '1', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300}],
+            300, tx_date=self._bs_date(1, 10),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        # Shrawan (month 4): 2 sets of 50 + 5 sets of 20 => 200 bonus
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [
+                {'bill_no': '2', 'product': self.set_product.pk, 'quantity': 2, 'rate': 100, 'total': 200},
+                {'bill_no': '3', 'product': self.other_set.pk, 'quantity': 5, 'rate': 80, 'total': 400},
+            ],
+            600, tx_date=self._bs_date(4, 5),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        summary = compute_set_summary(self.enterprise, bs_year=self.bs_year)
+        months = {m['month']: m for m in summary['months']}
+        self.assertEqual(len(summary['months']), 12)
+        self.assertEqual(months[1]['month_name'], 'Baisakh')
+        self.assertEqual(months[1]['total_sets'], 3)
+        self.assertEqual(months[1]['total_bonus'], 150)
+        self.assertFalse(months[1]['fully_paid'])
+        self.assertEqual(months[4]['month_name'], 'Shrawan')
+        self.assertEqual(months[4]['total_sets'], 7)
+        self.assertEqual(months[4]['total_bonus'], 200)
+        # Months without sets
+        self.assertEqual(months[2]['total_sets'], 0)
+        self.assertFalse(months[2]['has_data'])
+
+    def test_calculate_set_bonuses_posts_one_tx_per_employee_month(self):
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '1', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300}],
+            300, tx_date=self._bs_date(1, 10),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        # A different employee in a different month
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '2', 'product': self.other_set.pk, 'quantity': 5, 'rate': 80, 'total': 400}],
+            400, tx_date=self._bs_date(2, 3), employee=self.employee2,
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        created = calculate_set_bonuses(self.enterprise, bs_year=self.bs_year)
+        self.assertEqual(len(created), 2)
+
+        baisakh = EmployeeTransactions.objects.get(
+            employee=self.employee, set_bonus_bs_year=self.bs_year, set_bonus_bs_month=1
+        )
+        self.assertEqual(baisakh.desc, 'Set bonus for Baisakh')
+        self.assertEqual(baisakh.amount, 150)
+        self.assertEqual(baisakh.date, datetime.date.today())
+        self.assertEqual(baisakh.transaction_type, 'Salary Credited')
+        self.assertEqual(baisakh.employee_type, 'incentive')
+
+        jestha = EmployeeTransactions.objects.get(
+            employee=self.employee2, set_bonus_bs_year=self.bs_year, set_bonus_bs_month=2
+        )
+        self.assertEqual(jestha.desc, 'Set bonus for Jestha')
+        self.assertEqual(jestha.amount, 100)
 
         self.employee.refresh_from_db()
-        self.assertEqual(self.employee.due, 100 + 50)
+        self.employee2.refresh_from_db()
+        self.assertEqual(self.employee.due, 300 + 150)
+        self.assertEqual(self.employee2.due, 400 + 100)
 
-    def test_update_change_employee_with_bonus_migrates_bonus(self):
-        employee2 = Employee.objects.create(name="Emp B", due=100, enterprise=self.enterprise, employee_code="E002")
+        summary = compute_set_summary(self.enterprise, bs_year=self.bs_year)
+        months = {m['month']: m for m in summary['months']}
+        self.assertTrue(months[1]['fully_paid'])
+        self.assertEqual(months[1]['paid_amount'], 150)
+        self.assertTrue(months[2]['fully_paid'])
+
+    def test_calculate_set_bonuses_is_idempotent(self):
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '1', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300}],
+            300, tx_date=self._bs_date(1, 10),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+
+        first = calculate_set_bonuses(self.enterprise, bs_year=self.bs_year)
+        self.assertEqual(len(first), 1)
+        second = calculate_set_bonuses(self.enterprise, bs_year=self.bs_year)
+        self.assertEqual(len(second), 0)
+
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.due, 300 + 150)
+
+    def test_legacy_immediate_bonus_is_not_paid_again(self):
         data = self._incentive_data([
-            {'bill_no': '111', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
-        ], 300)
+            {'bill_no': '1', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
+        ], 300, tx_date=self._bs_date(1, 10))
         serializer = EmployeeTransactionSerializer(data=data)
         self.assertTrue(serializer.is_valid(), serializer.errors)
         tx = serializer.save()
+        # Simulate a bonus posted by the old immediate-posting flow
+        EmployeeTransactions.objects.create(
+            date=tx.date,
+            employee=self.employee,
+            amount=150,
+            enterprise=self.enterprise,
+            desc="Set bonus for sets - legacy",
+            employee_type="incentive",
+            transaction_type="Salary Credited",
+            bonus_for=tx,
+        )
 
-        self.assertEqual(tx.bonus_transactions.count(), 1)
-        self.assertEqual(tx.bonus_transactions.first().amount, 150)
-        self.employee.refresh_from_db()
-        self.assertEqual(self.employee.due, 450)
+        created = calculate_set_bonuses(self.enterprise, bs_year=self.bs_year)
+        self.assertEqual(len(created), 0)
+        self.assertFalse(
+            EmployeeTransactions.objects.filter(
+                set_bonus_bs_year=self.bs_year, set_bonus_bs_month=1
+            ).exists()
+        )
+        summary = compute_set_summary(self.enterprise, bs_year=self.bs_year)
+        months = {m['month']: m for m in summary['months']}
+        self.assertEqual(months[1]['total_sets'], 0)
 
-        update_data = self._incentive_data([
-            {'bill_no': '999', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300},
-        ], 300)
-        update_data['employee'] = employee2.pk
-        update_serializer = EmployeeTransactionSerializer(instance=tx, data=update_data)
-        self.assertTrue(update_serializer.is_valid(), update_serializer.errors)
-        tx = update_serializer.save()
+    def test_calculate_set_bonuses_can_target_specific_months(self):
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '1', 'product': self.set_product.pk, 'quantity': 3, 'rate': 100, 'total': 300}],
+            300, tx_date=self._bs_date(1, 10),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
+        serializer = EmployeeTransactionSerializer(data=self._incentive_data(
+            [{'bill_no': '2', 'product': self.set_product.pk, 'quantity': 1, 'rate': 100, 'total': 100}],
+            100, tx_date=self._bs_date(4, 5),
+        ))
+        self.assertTrue(serializer.is_valid(), serializer.errors)
+        serializer.save()
 
-        self.assertEqual(tx.bonus_transactions.count(), 1)
-        self.assertEqual(tx.bonus_transactions.first().amount, 150)
-        self.assertEqual(tx.bonus_transactions.first().employee_id, employee2.pk)
+        created = calculate_set_bonuses(self.enterprise, bs_year=self.bs_year, months=[1])
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created[0].set_bonus_bs_month, 1)
+        self.assertFalse(
+            EmployeeTransactions.objects.filter(set_bonus_bs_year=self.bs_year, set_bonus_bs_month=4).exists()
+        )
 
-        self.employee.refresh_from_db()
-        employee2.refresh_from_db()
-        self.assertEqual(self.employee.due, 0)
-        self.assertEqual(employee2.due, 100 + 300 + 150)
 
 
 class NCMSerializerTestCase(TestCase):

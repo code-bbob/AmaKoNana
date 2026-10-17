@@ -252,12 +252,17 @@ export default function AllSalesReturns() {
               >
                 <CardHeader className="border-b border-slate-700">
                   <CardTitle className="text-lg lg:text-xl font-medium text-white flex flex-col lg:flex-row justify-between items-start lg:items-center">
-                    <div>
-                      <p>{returnItem.sales_transaction.name}</p>
-                      <p className="text-sm text-gray-400">
-                        {/* Bill No: {returnItem.sales_transaction.bill_no} */}
-                      </p>
-                    </div>
+                     <div>
+                       <p>{returnItem.sales_transaction.name}</p>
+                       {returnItem.sales_transaction?.phone_number && (
+                         <p className="text-sm text-gray-400">
+                           Phone: {returnItem.sales_transaction.phone_number}
+                         </p>
+                       )}
+                       <p className="text-sm text-gray-400">
+                         {/* Bill No: {returnItem.sales_transaction.bill_no} */}
+                       </p>
+                     </div>
                     <span className="mt-2 lg:mt-0 text-sm lg:text-base">
                       Return Date:{" "}
                       {format(new Date(returnItem.date), "dd MMM yyyy")}

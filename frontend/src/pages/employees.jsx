@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { Search, ArrowLeft, BookUser, Trash2, Pencil } from 'lucide-react'
+import { Search, ArrowLeft, BookUser, Trash2, Pencil, Calculator, Coins } from 'lucide-react'
 import useAxios from '../utils/useAxios'
 import { useParams } from 'react-router-dom'
 import { Button } from "@/components/ui/button"
@@ -29,6 +29,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import {
+  Dialog as UIDialog,
+  DialogContent as UIDialogContent,
+  DialogDescription as UIDialogDescription,
+  DialogFooter as UIDialogFooter,
+  DialogHeader as UIDialogHeader,
+  DialogTitle as UIDialogTitle,
+} from "@/components/ui/dialog"
 
 
 
@@ -60,6 +68,14 @@ export default function EmployeePage() {
   const [isSaving, setIsSaving] = useState(false)
   const [editForm, setEditForm] = useState({ id: null, name: '', hourly_rate: '', arrival_time: '', departure_time: '', is_hourly_wage: true })
   const [addEmployeeError, setAddEmployeeError] = useState('')
+
+  const [showSetDialog, setShowSetDialog] = useState(false)
+  const [setSummary, setSetSummary] = useState(null)
+  const [summaryLoading, setSummaryLoading] = useState(false)
+  const [summaryError, setSummaryError] = useState(null)
+  const [bsYearInput, setBsYearInput] = useState('')
+  const [calculating, setCalculating] = useState(false)
+  const [calcMessage, setCalcMessage] = useState('')
 
   useEffect(() => {
     console.log(role)
@@ -216,6 +232,52 @@ export default function EmployeePage() {
     }
   }
 
+  const fetchSetSummary = async (year) => {
+    setSummaryLoading(true)
+    setSummaryError(null)
+    try {
+      const params = new URLSearchParams()
+      if (year) params.append('bs_year', year)
+      if (branchId) params.append('branch', branchId)
+      const response = await api.get(`alltransaction/employeetransaction/set-bonus/?${params.toString()}`)
+      setSetSummary(response.data)
+      setBsYearInput(String(response.data.bs_year))
+    } catch (err) {
+      setSummaryError('Failed to load set production data')
+    } finally {
+      setSummaryLoading(false)
+    }
+  }
+
+  const openSetDialog = () => {
+    setCalcMessage('')
+    setSummaryError(null)
+    setShowSetDialog(true)
+    fetchSetSummary(bsYearInput || undefined)
+  }
+
+  const handleCalculateSetBonuses = async () => {
+    if (!setSummary) return
+    setCalculating(true)
+    setSummaryError(null)
+    setCalcMessage('')
+    try {
+      const payload = { bs_year: setSummary.bs_year, branch: branchId }
+      const response = await api.post('alltransaction/employeetransaction/set-bonus/', payload)
+      const count = response.data.created_count
+      setCalcMessage(
+        count > 0
+          ? `Posted ${count} set bonus transaction${count > 1 ? 's' : ''}.`
+          : 'No unpaid set bonuses to post.'
+      )
+      await fetchSetSummary(setSummary.bs_year)
+    } catch (err) {
+      setSummaryError('Failed to calculate set bonuses')
+    } finally {
+      setCalculating(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-screen bg-gradient-to-br from-slate-900 to-slate-800 text-white">
@@ -269,6 +331,13 @@ export default function EmployeePage() {
             >
               <ArrowLeft className="mr-2 h-4 w-3" />
               Back to Dashboard
+            </Button>
+            <Button
+              onClick={openSetDialog}
+              className="w-full sm:w-auto px-5 bg-purple-600 hover:bg-purple-700 text-white"
+            >
+              <Calculator className="mr-2 h-4 w-4" />
+              Calculate All Sets
             </Button>
             <Button
               onClick={() => setIsDeleteDialogOpen(true)}
@@ -571,6 +640,113 @@ export default function EmployeePage() {
             </form>
           </DialogContent>
         </Dialog>
+
+        <UIDialog open={showSetDialog} onOpenChange={(o) => setShowSetDialog(o)}>
+          <UIDialogContent className="max-w-3xl sm:max-w-3xl max-h-[85vh] overflow-y-auto bg-slate-800 text-white">
+            <UIDialogHeader>
+              <UIDialogTitle className="flex items-center gap-2">
+                <Coins className="h-5 w-5 text-purple-400" />
+                Set Production &amp; Bonuses
+              </UIDialogTitle>
+              <UIDialogDescription className="text-slate-400">
+                Sets produced in each Nepali month (Baisakh to Chaitra) and their set bonus status.
+              </UIDialogDescription>
+            </UIDialogHeader>
+
+            <div className="flex items-end gap-3">
+              <div className="flex flex-col">
+                <Label htmlFor="bsYear" className="text-sm text-white mb-1">BS Year</Label>
+                <Input
+                  id="bsYear"
+                  type="number"
+                  value={bsYearInput}
+                  onChange={(e) => setBsYearInput(e.target.value)}
+                  className="w-32 bg-slate-700 border-slate-600 text-white"
+                />
+              </div>
+              <Button
+                type="button"
+                onClick={() => fetchSetSummary(bsYearInput)}
+                disabled={summaryLoading}
+                className="bg-slate-600 hover:bg-slate-500 text-white"
+              >
+                {summaryLoading ? 'Loading...' : 'Load'}
+              </Button>
+            </div>
+
+            {summaryError && <p className="text-red-400 text-sm">{summaryError}</p>}
+            {calcMessage && <p className="text-green-400 text-sm">{calcMessage}</p>}
+
+            {setSummary && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-12 px-3 py-2 text-xs uppercase tracking-wide text-slate-400 border-b border-slate-700">
+                  <span className="col-span-4">Month</span>
+                  <span className="col-span-2 text-right">Sets</span>
+                  <span className="col-span-3 text-right">Bonus (Rs.)</span>
+                  <span className="col-span-3 text-right">Status</span>
+                </div>
+                {setSummary.months.map((m) => (
+                  <div key={m.month} className="rounded-lg bg-slate-900/60 border border-slate-700">
+                    <div className="grid grid-cols-12 px-3 py-2 text-sm items-center">
+                      <span className="col-span-4 font-medium text-white">{m.month_name}</span>
+                      <span className="col-span-2 text-right text-slate-200">{m.total_sets}</span>
+                      <span className="col-span-3 text-right text-slate-200">
+                        {Number(m.total_bonus).toFixed(2)}
+                      </span>
+                      <span className="col-span-3 text-right">
+                        {!m.has_data ? (
+                          <span className="text-slate-500">—</span>
+                        ) : m.fully_paid ? (
+                          <span className="text-green-400">Paid</span>
+                        ) : (
+                          <span className="text-yellow-400">
+                            Unpaid {Number(m.unpaid_bonus).toFixed(2)}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {m.has_data && m.employees.length > 0 && (
+                      <div className="px-3 pb-2 space-y-1">
+                        {m.employees.map((emp) => (
+                          <div
+                            key={`${m.month}-${emp.employee_id}`}
+                            className="flex justify-between text-xs text-slate-400"
+                          >
+                            <span>{emp.employee_name}</span>
+                            <span>
+                              {emp.sets} sets · Rs. {Number(emp.bonus).toFixed(2)}
+                              {emp.paid && <span className="text-green-400"> · paid</span>}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <UIDialogFooter className="flex-col sm:flex-row gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowSetDialog(false)}
+                className="text-black border-white hover:bg-gray-700 hover:text-white"
+              >
+                Close
+              </Button>
+              <Button
+                type="button"
+                onClick={handleCalculateSetBonuses}
+                disabled={calculating || summaryLoading || !setSummary}
+                className="bg-green-600 hover:bg-green-700 text-white disabled:bg-gray-600"
+              >
+                <Calculator className="mr-2 h-4 w-4" />
+                {calculating ? 'Calculating...' : 'Calculate Set Bonuses'}
+              </Button>
+            </UIDialogFooter>
+          </UIDialogContent>
+        </UIDialog>
     </div>
   )
 }

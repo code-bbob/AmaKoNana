@@ -213,7 +213,18 @@ class EmployeeTransactions(models.Model):
     employee_type = models.CharField(max_length=20,choices=(('incentive','Incentive'),('salary','Salary')),default='payment')
     transaction_type = models.CharField(max_length=20,choices=(('Salary Credited','Salary Credited'),('Payment','Payment'), ('Daily Wage','Daily Wage')),default='Payment')
     bonus_for = models.ForeignKey('self', on_delete=models.CASCADE, related_name='bonus_transactions', null=True, blank=True)
-    
+    set_bonus_bs_year = models.IntegerField(null=True, blank=True)
+    set_bonus_bs_month = models.IntegerField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['employee', 'set_bonus_bs_year', 'set_bonus_bs_month'],
+                condition=models.Q(set_bonus_bs_year__isnull=False),
+                name='unique_employee_monthly_set_bonus',
+            )
+        ]
+
     def __str__(self):
         return f"Employee Transaction {self.pk} of {self.employee.name}"
     

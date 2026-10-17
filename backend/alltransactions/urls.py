@@ -36,6 +36,7 @@ urlpatterns = [
     path('employeetransaction/',views.EmployeeTransactionView.as_view(), name='employeetransaction'),
     path('employeetransaction/branch/<int:branch>/',views.EmployeeTransactionView.as_view(), name='employeetransaction'),
     path('employeetransaction/employee/<int:employee_pk>/',views.EmployeeTransactionView.as_view(), name='employeetransaction'),
+    path('employeetransaction/set-bonus/', views.EmployeeSetBonusView.as_view(), name='employeesetbonus'),
     path('employeetransaction/<int:pk>/',views.EmployeeTransactionView.as_view(), name='employeetransaction'),
 
     path('employee/',views.EmployeeView.as_view(), name='employee'),

@@ -1073,7 +1073,7 @@ class EmployeeTransactionSerializer(serializers.ModelSerializer):
     class Meta:
         model = EmployeeTransactions
         fields = '__all__'
-        read_only_fields = ['bonus_for']
+        read_only_fields = ['bonus_for', 'set_bonus_bs_year', 'set_bonus_bs_month']
 
     @transaction.atomic
     def create(self, validated_data):
@@ -1088,17 +1088,15 @@ class EmployeeTransactionSerializer(serializers.ModelSerializer):
         
         transaction = EmployeeTransactions.objects.create(**validated_data)
         employee = transaction.employee
-        print("Employee due before transaction:", employee.due)
-        bonus_total = 0
 
         if transaction_details:
             for detail in transaction_details:
                 EmployeeTransactionDetail.objects.create(employee_transaction=transaction, **detail)
-            bonus_total = self._build_set_bonus(transaction)
 
+        # Set bonuses are no longer posted immediately; they are recorded as
+        # monthly set counts and paid later via the "Calculate Set Bonuses" action.
         employee.refresh_from_db()
-        employee.due = (employee.due or 0) + (transaction.amount or 0) + bonus_total
-        print("Employee due after transaction:", employee.due)
+        employee.due = (employee.due or 0) + (transaction.amount or 0)
         employee.save()
 
         return transaction
@@ -1107,7 +1105,6 @@ class EmployeeTransactionSerializer(serializers.ModelSerializer):
     def update(self, instance, validated_data):
         old_employee_id = instance.employee_id
         old_amount = instance.amount or 0
-        old_bonus_total = sum(bonus.amount or 0 for bonus in instance.bonus_transactions.all())
         transaction_type = validated_data.get('transaction_type', instance.transaction_type)
         new_amount = validated_data.get('amount', instance.amount or 0)
 
@@ -1129,9 +1126,6 @@ class EmployeeTransactionSerializer(serializers.ModelSerializer):
         new_employee_id = instance.employee_id
         final_amount = instance.amount or 0
 
-        # Drop auto-posted set-bonus transactions from the old state
-        self._delete_set_bonus(instance)
-
         # Replace details if provided
         if details_data is not None:
             # Delete existing and recreate
@@ -1139,59 +1133,23 @@ class EmployeeTransactionSerializer(serializers.ModelSerializer):
             for detail in details_data:
                 EmployeeTransactionDetail.objects.create(employee_transaction=instance, **detail)
 
-        # Auto-post set-bonus transactions for the new state
-        new_bonus_total = self._build_set_bonus(instance)
-
         # Adjust employee due with a net reversal/addition (fresh reads to avoid stale in-memory values)
         if old_employee_id == new_employee_id:
             employee = Employee.objects.get(id=new_employee_id)
             employee.refresh_from_db()
-            employee.due = (employee.due or 0) - old_amount - old_bonus_total + final_amount + new_bonus_total
+            employee.due = (employee.due or 0) - old_amount + final_amount
             employee.save()
         else:
             old_employee = Employee.objects.get(id=old_employee_id)
             old_employee.refresh_from_db()
-            old_employee.due = (old_employee.due or 0) - old_amount - old_bonus_total
+            old_employee.due = (old_employee.due or 0) - old_amount
             old_employee.save()
             new_employee = Employee.objects.get(id=new_employee_id)
             new_employee.refresh_from_db()
-            new_employee.due = (new_employee.due or 0) + final_amount + new_bonus_total
+            new_employee.due = (new_employee.due or 0) + final_amount
             new_employee.save()
 
         return instance
-
-    def _delete_set_bonus(self, transaction):
-        transaction.bonus_transactions.all().delete()
-
-    def _build_set_bonus(self, transaction):
-        total_bonus = 0.0
-        breakdowns = []
-        details = transaction.employee_transaction_details.select_related('product')
-        for detail in details:
-            product = detail.product
-            if product and product.is_set and (product.set_bonus or 0):
-                bonus = float(product.set_bonus) * (detail.quantity or 0)
-                if bonus:
-                    total_bonus += bonus
-                    bill = detail.bill_no or '-'
-                    breakdowns.append(f"{product.name} (bill {bill}) x{detail.quantity} = {bonus}")
-        if total_bonus <= 0:
-            return 0
-        desc = f"Set bonus for sets - {', '.join(breakdowns)}"
-        if len(desc) > 250:
-            desc = desc[:250]
-        EmployeeTransactions.objects.create(
-            date=transaction.date,
-            employee=transaction.employee,
-            amount=total_bonus,
-            enterprise=transaction.enterprise,
-            branch=transaction.branch,
-            desc=desc,
-            employee_type='incentive',
-            transaction_type='Salary Credited',
-            bonus_for=transaction,
-        )
-        return total_bonus
 
     def get_employee_name(self,obj):
         return obj.employee.name

@@ -1026,7 +1026,63 @@ class EmployeeTransactionView(APIView):
         employee_transaction = EmployeeTransactions.objects.get(id=pk)
         employee_transaction.delete()
         return Response("Deleted")
-    
+
+class EmployeeSetBonusView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def _params(self, request):
+        branch = request.query_params.get('branch') or request.data.get('branch')
+        employee_pk = request.query_params.get('employee') or request.data.get('employee')
+        bs_year = request.query_params.get('bs_year') or request.data.get('bs_year')
+        return branch, employee_pk, bs_year
+
+    def get(self, request):
+        from .set_bonus import compute_set_summary
+        branch, employee_pk, bs_year = self._params(request)
+        try:
+            summary = compute_set_summary(
+                request.user.employee.enterprise,
+                bs_year=bs_year,
+                branch=branch,
+                employee_pk=employee_pk,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(summary)
+
+    def post(self, request):
+        from .set_bonus import calculate_set_bonuses
+        if request.user.employee.role == "Employee":
+            return Response("Unauthorized")
+        branch, employee_pk, bs_year = self._params(request)
+        months = request.data.get('months')
+        try:
+            created = calculate_set_bonuses(
+                request.user.employee.enterprise,
+                bs_year=bs_year,
+                branch=branch,
+                employee_pk=employee_pk,
+                months=months,
+            )
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "created_count": len(created),
+            "created": [
+                {
+                    "id": tx.id,
+                    "employee": tx.employee_id,
+                    "employee_name": tx.employee.name,
+                    "month": tx.set_bonus_bs_month,
+                    "bs_year": tx.set_bonus_bs_year,
+                    "amount": tx.amount,
+                    "date": tx.date,
+                    "desc": tx.desc,
+                }
+                for tx in created
+            ],
+        }, status=status.HTTP_201_CREATED)
+
 class EmployeeView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -2120,7 +2176,23 @@ class IncomeExpenseReportView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request, branch=None):
-        enterprise = request.user.employee.enterprise
+        employee = request.user.employee
+        enterprise = employee.enterprise
+        role = getattr(employee, 'role', 'Employee')
+        employee_branch = employee.branch_id if getattr(employee, 'branch', None) else None
+
+        if role != 'Admin':
+            if branch is not None:
+                try:
+                    branch_id_int = int(branch)
+                except (ValueError, TypeError):
+                    branch_id_int = branch
+                if employee_branch is None or branch_id_int != employee_branch:
+                    from rest_framework import status
+                    return Response({'error': 'You do not have permission to view this branch report.'},
+                                    status=status.HTTP_403_FORBIDDEN)
+            branch = employee_branch
+
         start_date = request.GET.get('start_date')
         end_date = request.GET.get('end_date')
         total_cash_income = 0
@@ -2472,7 +2544,7 @@ class ClosingCashView(APIView):
         if serializer.is_valid():
             serializer.save()
 
-            trim_todays_sales(branch=branch_obj, date=today)
+            # trim_todays_sales(branch=branch_obj, date=today)
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

@@ -6,7 +6,15 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Calendar, ChevronLeft, ChevronRight, Search, Plus, ArrowLeft } from 'lucide-react'
+import { Calendar, ChevronLeft, ChevronRight, Search, Plus, ArrowLeft, Calculator, Coins } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import useAxios from '@/utils/useAxios'
 import { format, set } from 'date-fns'
 import { useNavigate } from 'react-router-dom'
@@ -33,6 +41,8 @@ export default function EmployeeTransactions() {
   const { branchId } = useParams()
   
   const navigate = useNavigate()
+
+
 
   async function fetchPaginatedData(url) {
     setLoading(true)
@@ -164,6 +174,8 @@ export default function EmployeeTransactions() {
   useEffect(() => {
     // console.log('Transactions updated:', transactions)
   }, [transactions])
+
+
   
     if (loading) {
       return (
@@ -200,14 +212,16 @@ export default function EmployeeTransactions() {
           className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6"
         >
           <h1 className="text-3xl lg:text-4xl font-bold text-white mb-4 lg:mb-0">Employee Transactions</h1>
-          <Button
-            onClick={() => navigate('/')}
-            variant="outline"
-            className="w-full lg:w-auto px-5 text-black border-white hover:bg-gray-700 hover:text-white"
-          >
-            <ArrowLeft className="mr-2 h-4 w-3" />
-            Back to Dashboard
-          </Button>
+          <div className="flex flex-col sm:flex-row gap-3 w-full lg:w-auto">
+            <Button
+              onClick={() => navigate('/')}
+              variant="outline"
+              className="w-full lg:w-auto px-5 text-black border-white hover:bg-gray-700 hover:text-white"
+            >
+              <ArrowLeft className="mr-2 h-4 w-3" />
+              Back to Dashboard
+            </Button>
+          </div>
         </motion.div>
 
         <div className="mb-6 space-y-4 lg:space-y-0 lg:flex lg:flex-wrap lg:items-center lg:gap-4">
@@ -317,6 +331,8 @@ export default function EmployeeTransactions() {
       >
         <Plus className="w-6 h-6 lg:w-8 lg:h-8" />
       </Button>
+
+
     </div>
   )
 }
