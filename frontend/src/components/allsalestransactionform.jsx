@@ -1517,13 +1517,13 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                   <TableFooter>
                     <TableRow className="border-t border-slate-600">
                       <TableCell colSpan={4}></TableCell>
-                      <TableCell className="text-right font-medium ">
+                      <TableCell className="text-right text-base font-bold text-cyan-300">
                         {subtotal.toFixed(2)}
                       </TableCell>
-                      <TableCell className="text-right font-medium ">
+                      <TableCell className="text-right text-base font-bold text-yellow-300">
                         {totalDiscount.toFixed(2)}
                       </TableCell>
-                      <TableCell className="text-right font-bold text-white">
+                      <TableCell className="text-right text-lg font-extrabold text-green-300">
                         {totalAmount.toFixed(2)}
                       </TableCell>
                     </TableRow>
@@ -1733,13 +1733,15 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                       </ScrollArea>
                     </div>
                     <div className="mt-auto border-t border-slate-800 bg-slate-900 px-6 py-4 space-y-2">
-                      <div className="flex justify-between text-slate-300 text-sm">
+                      <div className="flex justify-between text-base font-bold text-cyan-300">
                         <span>Subtotal</span>
-                        <span className="font-mono">{subtotal.toFixed(2)}</span>
+                        <span className="font-mono text-lg font-bold">
+                          {subtotal.toFixed(2)}
+                        </span>
                       </div>
-                      <div className="flex justify-between text-slate-300 text-sm">
+                      <div className="flex justify-between text-lg font-semibold text-yellow-300">
                         <span>Discount</span>
-                        <span className="font-mono">
+                        <span className="font-mono text-xl font-bold">
                           {totalDiscount.toFixed(2)}
                         </span>
                       </div>
@@ -1777,9 +1779,9 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                           {(parseFloat(formData.writeoff) || 0).toFixed(2)}
                         </span>
                       </div>
-                      <div className="flex justify-between text-white text-base font-semibold">
+                      <div className="flex justify-between text-xl font-bold text-green-300">
                         <span>Total</span>
-                        <span className="font-mono">
+                        <span className="font-mono text-2xl font-extrabold">
                           {totalAmount.toFixed(2)}
                         </span>
                       </div>
@@ -1794,7 +1796,7 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                         <div>
                           <div className="flex justify-between mb-1">
                             Total:{" "}
-                            <span className="font-mono">
+                            <span className="font-mono text-lg font-bold text-green-300">
                               {totalAmount.toFixed(2)}
                             </span>
                           </div>

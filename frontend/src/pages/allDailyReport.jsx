@@ -69,6 +69,34 @@ const AllIncomeExpenseReport = () => {
     default: "text-slate-200",
   };
   const remarkColor = "text-lime-300 print:text-lime-800";
+  const orderStatusColor = {
+    pending: "bg-yellow-500/20 text-yellow-300 border-yellow-500/40 print:bg-transparent print:text-yellow-800 print:border-yellow-800",
+    prepared: "bg-blue-500/20 text-blue-300 border-blue-500/40 print:bg-transparent print:text-blue-800 print:border-blue-800",
+    dispatched: "bg-purple-500/20 text-purple-300 border-purple-500/40 print:bg-transparent print:text-purple-800 print:border-purple-800",
+    completed: "bg-green-500/20 text-green-300 border-green-500/40 print:bg-transparent print:text-green-800 print:border-green-800",
+    canceled: "bg-slate-500/20 text-slate-300 border-slate-500/40 print:bg-transparent print:text-slate-700 print:border-slate-700",
+    default: "bg-slate-500/20 text-slate-300 border-slate-500/40 print:bg-transparent print:text-slate-700 print:border-slate-700",
+  };
+  const orderStatusTextColor = {
+    pending: "text-yellow-300 print:text-yellow-800",
+    prepared: "text-blue-300 print:text-blue-800",
+    dispatched: "text-purple-300 print:text-purple-800",
+    completed: "text-green-300 print:text-green-800",
+    canceled: "text-slate-400 print:text-slate-700",
+    default: "text-white print:text-black",
+  };
+  const getOrderStatusColor = (status) =>
+    orderStatusColor[String(status || "").toLowerCase()] ?? orderStatusColor.default;
+  const getOrderStatusTextColor = (status) =>
+    orderStatusTextColor[String(status || "").toLowerCase()] ?? orderStatusTextColor.default;
+  const getTransactionColor = (t) =>
+    t.type === "Expense"
+      ? "text-red-400 print:text-red-700"
+      : t.type === "Withdrawal"
+        ? "text-yellow-400 print:text-yellow-800"
+        : t.type === "Order"
+          ? getOrderStatusTextColor(t.status)
+          : (methodColor[t.method] ?? methodColor.default);
   const withRemark = (t) =>
     t.remark ? `${t.description || ""}\nRemarks: ${t.remark}`.trim() : t.description || "";
 
@@ -188,9 +216,9 @@ console.log(data);
 
   const handleDownloadCSV = () => {
     if (!data || !data.transactions.length) return;
-    let csv = "Date,Bill No,Type,Method,Description,Net Amount\n";
+    let csv = "Date,Bill No,Type,Status,Method,Description,Net Amount\n";
     data.transactions.forEach((t) => {
-      csv += `${t.date},${t.bill_no || ""},${t.type || ""},${t.method || ""},"${withRemark(t).replace(/\n/g, " ")}",${t.net_amount || 0}\n`;
+      csv += `${t.date},${t.bill_no || ""},${t.type || ""},${t.type === "Order" ? t.status || "" : ""},${t.method || ""},"${withRemark(t).replace(/\n/g, " ")}",${t.net_amount || 0}\n`;
     });
     csv += `\nCash Total,,${data.totals.cash}\nCheque Total,,${data.totals.cheque}\nTransfer Total,,${data.totals.transfer}\nNet Total,,${data.totals.net}\nNet Cash In Hand,,${data.net_cash_in_hand}\nCount,,${data.totals.count}\n`;
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
@@ -207,21 +235,22 @@ console.log(data);
     if (!data || !data.transactions.length) return;
     const doc = new jsPDF();
     doc.text("Income-Expense Report", 14, 10);
-    const headers = [["Date", "Bill", "Type", "Method", "Description", "Net"]];
+    const headers = [["Date", "Bill", "Type", "Status", "Method", "Description", "Net"]];
     const body = data.transactions.map((t) => [
       t.date,
       t.bill_no || "",
       t.type || "",
+      t.type === "Order" ? t.status || "" : "",
       t.method || "",
       (t.description || "").replace(/\n/g, " ") + (t.remark ? ` Remarks: ${t.remark}` : ""),
       t.net_amount || 0,
     ]);
-    body.push(["", "", "", "", "Cash Total", data.totals.cash]);
-    body.push(["", "", "", "", "Cheque Total", data.totals.cheque]);
-    body.push(["", "", "", "", "Transfer Total", data.totals.transfer]);
-    body.push(["", "", "", "", "Net Total", data.totals.net]);
-    body.push(["", "", "", "", "Net Cash In Hand", data.net_cash_in_hand]);
-    body.push(["", "", "", "", "Transactions", data.totals.count]);
+    body.push(["", "", "", "", "", "Cash Total", data.totals.cash]);
+    body.push(["", "", "", "", "", "Cheque Total", data.totals.cheque]);
+    body.push(["", "", "", "", "", "Transfer Total", data.totals.transfer]);
+    body.push(["", "", "", "", "", "Net Total", data.totals.net]);
+    body.push(["", "", "", "", "", "Net Cash In Hand", data.net_cash_in_hand]);
+    body.push(["", "", "", "", "", "Transactions", data.totals.count]);
     doc.autoTable({ head: headers, body, startY: 20 });
     doc.save("Income-Expense_Report.pdf");
   };
@@ -353,7 +382,7 @@ console.log(data);
             </div>
           </div>
           <div className="overflow-x-auto rounded-md border border-slate-700 print:border-gray-300">
-            <Table className="min-w-[640px]">
+            <Table className="min-w-[740px]">
               <TableHeader>
                 <TableRow>
                   <TableHead className="w-[120px] text-white print:text-black">
@@ -364,6 +393,9 @@ console.log(data);
                   </TableHead>
                   <TableHead className="text-white print:text-black">
                     Type
+                  </TableHead>
+                  <TableHead className="text-white print:text-black">
+                    Status
                   </TableHead>
                   <TableHead className="text-white print:text-black">
                     Method
@@ -399,14 +431,21 @@ console.log(data);
                     <TableCell className="text-white print:text-black">
                       {t.bill_no}
                     </TableCell>
-                    <TableCell
-                      className={`print:text-black ${t.type === "Expense" ? "text-red-400" : t.type === "Withdrawal" ? "text-yellow-400" : (methodColor[t.method] ?? methodColor.default)}`}
-                    >
+                    <TableCell className={getTransactionColor(t)}>
                       {t.type || "N/A"}
                     </TableCell>
-                    <TableCell
-                      className={`print:text-black ${t.type === "Expense" ? "text-red-400" : t.type === "Withdrawal" ? "text-yellow-400" : (methodColor[t.method] ?? methodColor.default)}`}
-                    >
+                    <TableCell>
+                      {t.type === "Order" ? (
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold capitalize ${getOrderStatusColor(t.status)}`}
+                        >
+                          {t.status || "pending"}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 print:text-slate-700">—</span>
+                      )}
+                    </TableCell>
+                    <TableCell className={getTransactionColor(t)}>
                       {t.method}
                     </TableCell>
                     <TableCell className="text-white print:text-black whitespace-pre-wrap">
@@ -415,9 +454,7 @@ console.log(data);
                         <div className={remarkColor}>Remarks: {t.remark}</div>
                       ) : null}
                     </TableCell>
-                    <TableCell
-                      className={`text-right font-semibold print:text-black ${t.type === "Expense" ? "text-red-400" : t.type === "Withdrawal" ? "text-yellow-400" : (methodColor[t.method] ?? methodColor.default)}`}
-                    >
+                    <TableCell className={`text-right font-semibold ${getTransactionColor(t)}`}>
                       {(t.net_amount || 0).toLocaleString("en-US", {
                         style: "currency",
                         currency: "NPR",
