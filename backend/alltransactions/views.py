@@ -2276,6 +2276,7 @@ class IncomeExpenseReportView(APIView):
                 'description': order.description,
                 'method': method,
                 'type': 'Order',
+                'status': order.status,
                 'date': order.received_date
             })
             if method == 'cash':
@@ -2310,6 +2311,7 @@ class IncomeExpenseReportView(APIView):
                 'description': order.description,
                 'method': method,
                 'type': 'Order',
+                'status': order.status,
                 'date': order.remaining_received_date
             })
             if method == 'cash':
