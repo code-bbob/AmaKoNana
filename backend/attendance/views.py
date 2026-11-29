@@ -123,12 +123,17 @@ def _serialize_summary_min(summary):
         return None
 
     worked_minutes = int(summary.worked_minutes or 0)
+    try:
+        ad, bs = _format_ad_bs(summary.attendance_date)
+    except Exception:
+        ad, bs = str(summary.attendance_date), None
+
     return {
         'id': summary.id,
         'employee': summary.employee_id,
         'attendance_date': str(summary.attendance_date),
-        'attendance_date_ad': getattr(summary, 'attendance_date_ad', str(summary.attendance_date)),
-        'attendance_date_bs': str(getattr(summary, 'attendance_date_bs', None)) if getattr(summary, 'attendance_date_bs', None) else None,
+        'attendance_date_ad': ad,
+        'attendance_date_bs': bs,
         'first_check_in': _dt_iso(summary.first_check_in),
         'last_check_out': _dt_iso(summary.last_check_out),
         'worked_minutes': worked_minutes,

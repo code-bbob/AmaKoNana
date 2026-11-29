@@ -55,8 +55,7 @@ class DailyAttendanceSerializer(serializers.ModelSerializer):
 
     def get_attendance_date_bs(self, obj):
         try:
-            if obj.attendance_date_bs:
-                return str(obj.attendance_date_bs)
+            # Always derive BS from AD to avoid stale/off-by-one stored BS values.
             from .date_utils import ad_to_bs, format_bs_date
 
             year, month, day = ad_to_bs(obj.attendance_date)

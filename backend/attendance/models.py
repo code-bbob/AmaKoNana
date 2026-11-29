@@ -81,8 +81,7 @@ class DailyAttendance(models.Model):
     def attendance_date_bs_display(self) -> str:
         """Return attendance date in Nepali BS formatted string (YYYY-MM-DD)."""
         try:
-            if self.attendance_date_bs is not None:
-                return str(self.attendance_date_bs)
+            # Always derive from AD to avoid stale/off-by-one stored BS values.
             y, m, d = ad_to_bs(self.attendance_date)
             return format_bs_date(y, m, d)
         except Exception:
