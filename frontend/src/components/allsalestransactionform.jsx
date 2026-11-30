@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import useAxios from "@/utils/useAxios";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,7 +59,9 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
   const exchangeContext = isExchange ? location.state || {} : {};
   const [formData, setFormData] = useState({
     date: new Date().toISOString().split("T")[0],
-    phone_number: "",
+    phone_number: isExchange
+      ? String(exchangeContext?.phone_number || "").trim()
+      : "",
     bill_no: "",
     remark: "",
     branch: branchId, // New branch field added to state
@@ -153,6 +155,7 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
   const [showSettingsDialog, setShowSettingsDialog] = useState(false);
   const [masterDiscount, setMasterDiscount] = useState(""); // percentage string 0-100
   const [showPaymentDialog, setShowPaymentDialog] = useState(false);
+  const exchangePhoneCheckedRef = useRef(false);
 
   const previousBalance = Math.max(
     0,
@@ -625,7 +628,8 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
     setOpenProduct(newOpenProduct);
   };
 
-  const handleCheck = async (phone_number) => {
+  const handleCheck = useCallback(async (phone_number, options = {}) => {
+    const { suppressNewCustomerDialog = false } = options;
     const cleanedPhone = String(phone_number || "").trim();
     if (!cleanedPhone) {
       setCustomerCheckMessage("Enter customer phone number first.");
@@ -668,13 +672,15 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
       setCustomerEligibleForDiscount(isEligibleForDiscount);
 
       if (isEligibleForDiscount && masterDiscount === "") {
-        const updatedSales = formData.sales.map((sale) => {
-          if (sale.product && sale.quantity && sale.unit_price) {
-            return { ...sale, discount_value: "5" };
-          }
-          return sale;
-        });
-        setFormData((prev) => ({ ...prev, sales: updatedSales }));
+        setFormData((prev) => ({
+          ...prev,
+          sales: prev.sales.map((sale) => {
+            if (sale.product && sale.quantity && sale.unit_price) {
+              return { ...sale, discount_type: "percent", discount_value: "5" };
+            }
+            return sale;
+          }),
+        }));
       }
     } catch (error) {
       if (error.response && error.response.status === 404) {
@@ -688,12 +694,18 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
         }));
         setCustomerName("");
         setCustomerTotal(0);
-        setCustomerCheckMessage("Customer not found. Create a new customer.");
+        setCustomerCheckMessage(
+          suppressNewCustomerDialog
+            ? "Customer not found. No discount applied."
+            : "Customer not found. Create a new customer.",
+        );
         setNewCustomerData({
           customer_name: "",
           phone_number: cleanedPhone,
         });
-        setShowNewCustomerDialog(true);
+        if (!suppressNewCustomerDialog) {
+          setShowNewCustomerDialog(true);
+        }
       } else {
         setError("Failed to fetch data");
         setCustomerCheckMessage("Failed to check customer.");
@@ -702,7 +714,18 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
     } finally {
       setCheckingCustomer(false);
     }
-  };
+  }, [api, isExchange, loyaltyTargetAmount, masterDiscount]);
+
+  // When arriving from a return, reuse the original customer's phone number and
+  // run the customer check once so any discount is applied automatically.
+  useEffect(() => {
+    if (!isExchange || exchangePhoneCheckedRef.current) return;
+    const carriedPhone = String(exchangeContext?.phone_number || "").trim();
+    if (!carriedPhone) return;
+
+    exchangePhoneCheckedRef.current = true;
+    handleCheck(carriedPhone, { suppressNewCustomerDialog: true });
+  }, [isExchange, exchangeContext.phone_number, handleCheck]);
 
   const handleCreateCustomer = async () => {
     try {
@@ -1533,6 +1556,39 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
 
               {/* Table footer already shows totals; removed extra summary card for a more bill-like feel */}
 
+              {isExchange && (
+                <div className="mt-3 grid grid-cols-2 gap-3">
+                  <div className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-3">
+                    <div className="text-xs font-medium text-slate-400">
+                      Available Balance
+                    </div>
+                    <div className="mt-1 font-mono text-2xl font-bold text-cyan-300">
+                      {previousBalance.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-3">
+                    <div className="text-xs font-medium text-slate-400">
+                      {exchangeExceededAmount > 0
+                        ? "Extra Payment Required"
+                        : "Remaining Balance"}
+                    </div>
+                    <div
+                      className={cn(
+                        "mt-1 font-mono text-2xl font-bold",
+                        exchangeExceededAmount > 0
+                          ? "text-amber-300"
+                          : "text-green-300",
+                      )}
+                    >
+                      {(exchangeExceededAmount > 0
+                        ? exchangeExceededAmount
+                        : exchangeRemainingBalance
+                      ).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <Button
                 type="submit"
                 disabled={subLoading}
@@ -1759,18 +1815,21 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                               {exchangeAppliedAmount.toFixed(2)}
                             </span>
                           </div>
-                          <div className="flex justify-between text-slate-300 text-sm">
-                            <span>Remaining Balance</span>
-                            <span className="font-mono">
-                              {exchangeRemainingBalance.toFixed(2)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between text-amber-300 text-sm">
-                            <span>Exceeded Amount</span>
-                            <span className="font-mono">
-                              {exchangeExceededAmount.toFixed(2)}
-                            </span>
-                          </div>
+                          {exchangeExceededAmount > 0 ? (
+                            <div className="flex justify-between text-amber-300 text-sm">
+                              <span>Extra Payment Required</span>
+                              <span className="font-mono">
+                                {exchangeExceededAmount.toFixed(2)}
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex justify-between text-slate-300 text-sm">
+                              <span>Remaining Balance</span>
+                              <span className="font-mono">
+                                {exchangeRemainingBalance.toFixed(2)}
+                              </span>
+                            </div>
+                          )}
                         </>
                       )}
                       <div className="flex justify-between text-slate-300 text-sm">
@@ -1793,6 +1852,36 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                       <h3 className="text-lg font-medium mb-4">Payment</h3>
 
                       <form className="space-y-4" onSubmit={handleSubmit}>
+                        {isExchange && (
+                          <div className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-3">
+                            <div className="flex items-center justify-between gap-4">
+                              <div>
+                                <div className="text-sm font-medium text-slate-300">
+                                  {exchangeExceededAmount > 0
+                                    ? "Extra Payment Required"
+                                    : "Remaining Balance"}
+                                </div>
+                                <div className="mt-1 text-xs text-slate-400">
+                                  Available {previousBalance.toFixed(2)} • Used{" "}
+                                  {exchangeAppliedAmount.toFixed(2)}
+                                </div>
+                              </div>
+                              <div
+                                className={cn(
+                                  "font-mono text-3xl font-bold",
+                                  exchangeExceededAmount > 0
+                                    ? "text-amber-300"
+                                    : "text-green-300",
+                                )}
+                              >
+                                {(exchangeExceededAmount > 0
+                                  ? exchangeExceededAmount
+                                  : exchangeRemainingBalance
+                                ).toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                         <div>
                           <div className="flex justify-between mb-1">
                             Total:{" "}
@@ -1800,22 +1889,6 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                               {totalAmount.toFixed(2)}
                             </span>
                           </div>
-                          {isExchange && (
-                            <>
-                              <div className="flex justify-between mb-1 text-slate-300">
-                                Previous Return:{" "}
-                                <span className="font-mono">
-                                  {previousBalance.toFixed(2)}
-                                </span>
-                              </div>
-                              <div className="flex justify-between mb-1 text-amber-300 font-semibold">
-                                Extra Payment Required:{" "}
-                                <span className="font-mono">
-                                  {exchangeExceededAmount.toFixed(2)}
-                                </span>
-                              </div>
-                            </>
-                          )}
                           <div className="flex items-center justify-between my-3 gap-4">
                             <span>Amount Paid:</span>
                             <Input

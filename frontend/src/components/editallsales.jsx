@@ -586,6 +586,7 @@ const handleNewProductVendorChange = (ids) => {
           previous_balance: Number(returnedAmount.toFixed(2)),
           source_sales_id: salesId,
           returned_lines: returns,
+          phone_number: formData.phone_number,
         },
       });
     } catch (err) {

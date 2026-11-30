@@ -6,7 +6,8 @@ import { useNavigate, useParams } from 'react-router-dom'
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Search, ArrowLeft, Trash2, List, Smartphone } from 'lucide-react'
+import { Label } from "@/components/ui/label"
+import { Search, ArrowLeft, Trash2, Pencil, List } from 'lucide-react'
 import useAxios from '../utils/useAxios'
 import Sidebar from '../components/allsidebar'
 import {
@@ -41,6 +42,9 @@ export function AllInventoryPageComponent() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [branch, setBranch] = useState([])
+  const [isEditDialogOpen, setIsEditDialogOpen] = useState(false)
+  const [editForm, setEditForm] = useState({ id: null, name: '' })
+  const [isSaving, setIsSaving] = useState(false)
 
   // State for handling the reusable branch dialog
   const [selectedBranch, setSelectedBranch] = useState(null)
@@ -100,6 +104,36 @@ export function AllInventoryPageComponent() {
       setFilteredBrands(updatedBrands)
     } catch (error) {
       console.error("Error deleting brand:", error)
+    }
+  }
+
+  const openEditBrand = (brand, e) => {
+    e?.stopPropagation()
+    e?.preventDefault()
+    setEditForm({ id: brand.id, name: brand.name || '' })
+    setIsEditDialogOpen(true)
+  }
+
+  const handleBrandUpdate = async (e) => {
+    e?.preventDefault?.()
+    const name = (editForm.name || '').trim()
+    if (!editForm.id || !name) return
+
+    try {
+      setIsSaving(true)
+      const response = await api.patch(`allinventory/brand/${editForm.id}/`, { name })
+      if (!response.data || typeof response.data !== 'object') {
+        console.error("Error updating brand:", response.data)
+        return
+      }
+      const updated = response.data
+      setBrands(prevBrands => prevBrands.map((b) => b.id === editForm.id ? { ...b, ...updated } : b))
+      setFilteredBrands(prevBrands => prevBrands.map((b) => b.id === editForm.id ? { ...b, ...updated } : b))
+      setIsEditDialogOpen(false)
+    } catch (error) {
+      console.error("Error updating brand:", error)
+    } finally {
+      setIsSaving(false)
     }
   }
 
@@ -228,6 +262,7 @@ export function AllInventoryPageComponent() {
                 key={brand.id}
                 brand={brand}
                 onClick={() => navigate(`brand/${brand.id}`)}
+                onEdit={(e) => openEditBrand(brand, e)}
                 onDelete={(e) => {
                   e.stopPropagation()
                   e.preventDefault()
@@ -251,6 +286,41 @@ export function AllInventoryPageComponent() {
         <AddAllBrandDialog onBrandAdded={handleBrandAdded} branchId={branchId}/>
       </div>
 
+      {/* Edit Category Dialog */}
+      <Dialog open={isEditDialogOpen} onOpenChange={setIsEditDialogOpen}>
+        <DialogContent className="bg-slate-800 text-white">
+          <DialogHeader>
+            <DialogTitle>Edit Category</DialogTitle>
+            <DialogDescription className="text-slate-300">
+              Update the name of this inventory category.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleBrandUpdate}>
+            <div className="py-4">
+              <Label htmlFor="edit-brand-name" className="text-white">Category Name</Label>
+              <Input
+                id="edit-brand-name"
+                autoFocus
+                value={editForm.name}
+                onChange={(e) => setEditForm(prev => ({ ...prev, name: e.target.value }))}
+                className="mt-2 bg-slate-700 text-white border-gray-600 focus:border-purple-500 focus:ring-purple-500"
+                placeholder="Enter category name"
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="submit"
+                disabled={isSaving}
+                className="w-full bg-purple-600 hover:bg-purple-700 text-white"
+              >
+                {isSaving ? 'Saving...' : 'Save Changes'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {/* Reusable Branch Dialog */}
       <BranchDialog
         branch={selectedBranch}
@@ -262,7 +332,7 @@ export function AllInventoryPageComponent() {
   )
 }
 
-function BrandCard({ brand, onClick, onDelete }) {
+function BrandCard({ brand, onClick, onEdit, onDelete }) {
   return (
     <motion.div
       whileHover={{ scale: 1.05 }}
@@ -270,56 +340,65 @@ function BrandCard({ brand, onClick, onDelete }) {
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.5 }}
-      onClick={(e) => {
-        e.stopPropagation()
-        e.preventDefault()
-        onClick(e)
-      }}
-      className="cursor-pointer"
+      className="h-full"
     >
-      <Card className="bg-gradient-to-b from-slate-800 to-slate-900 border-none shadow-lg hover:shadow-xl transition-shadow duration-300 group relative overflow-hidden">
+      <Card className="bg-gradient-to-b from-slate-800 to-slate-900 border-none shadow-lg hover:shadow-xl transition-shadow duration-300 group relative overflow-hidden h-full">
         <div className="absolute inset-0 bg-white opacity-0 group-hover:opacity-20 transition-opacity duration-300"></div>
         <div className="absolute inset-0 bg-purple-500 opacity-0 group-hover:opacity-10 transition-opacity duration-300"></div>
-        <CardHeader className="flex flex-row items-center justify-between pb-2 relative z-10">
-          <CardTitle className="text-lg sm:text-xl font-medium text-slate-300 group-hover:text-white transition-colors duration-300">
-            {brand.name}
-          </CardTitle>
-          <Smartphone className="h-5 w-5 sm:h-6 sm:w-6 text-purple-400" />
-        </CardHeader>
-        <CardContent className="relative z-10">
-          <div className="text-xs sm:text-sm text-slate-400 group-hover:text-purple-200 transition-colors duration-300">
-            Items in stock: {brand.count}
-          </div>
-          <div className="flex items-center justify-between mt-2">
-            <div className="text-xs sm:text-sm text-blue-400 group-hover:text-purple-200 transition-colors duration-300">
+        <div className="relative z-10 cursor-pointer" onClick={onClick}>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-lg sm:text-xl font-medium text-slate-300 group-hover:text-white transition-colors duration-300">
+              {brand.name}
+            </CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="text-xs sm:text-sm text-slate-400 group-hover:text-purple-200 transition-colors duration-300">
+              Items in stock: {brand.count}
+            </div>
+            <div className="mt-2 pr-12 text-xs sm:text-sm text-blue-400 group-hover:text-purple-200 transition-colors duration-300">
               RS. {brand.stock?.toFixed(2)}
             </div>
-            <Dialog>
-              <DialogTrigger asChild>
-                <Trash2
-                  size={16}
-                  className="text-red-500 hover:text-red-700"
-                  onClick={(e) => e.stopPropagation()}
-                />
-              </DialogTrigger>
-              <DialogContent className="bg-slate-800 text-white">
-                <DialogHeader>
-                  <DialogTitle>Are you absolutely sure?</DialogTitle>
-                  <DialogDescription className="text-slate-300">
-                    This action cannot be undone. This will permanently delete your brand and remove your data from our servers.
-                  </DialogDescription>
-                </DialogHeader>
-                <Button
-                  type="button"
-                  className="w-full bg-red-600 mt-6 hover:bg-red-700 text-white"
-                  onClick={onDelete}
-                >
-                  Delete Brand
-                </Button>
-              </DialogContent>
-            </Dialog>
-          </div>
-        </CardContent>
+          </CardContent>
+        </div>
+        <div className="absolute bottom-3 right-3 z-20 flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={onEdit}
+            onPointerDown={(e) => e.stopPropagation()}
+            aria-label={`Edit ${brand.name}`}
+            className="p-1.5 rounded-md text-purple-400 hover:text-purple-200"
+          >
+            <Pencil size={16} />
+          </button>
+          <Dialog>
+            <DialogTrigger asChild>
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                aria-label={`Delete ${brand.name}`}
+                className="p-1.5 rounded-md text-red-500 hover:text-red-700"
+              >
+                <Trash2 size={16} />
+              </button>
+            </DialogTrigger>
+            <DialogContent className="bg-slate-800 text-white">
+              <DialogHeader>
+                <DialogTitle>Are you absolutely sure?</DialogTitle>
+                <DialogDescription className="text-slate-300">
+                  This action cannot be undone. This will permanently delete your brand and remove your data from our servers.
+                </DialogDescription>
+              </DialogHeader>
+              <Button
+                type="button"
+                className="w-full bg-red-600 mt-6 hover:bg-red-700 text-white"
+                onClick={onDelete}
+              >
+                Delete Brand
+              </Button>
+            </DialogContent>
+          </Dialog>
+        </div>
       </Card>
     </motion.div>
   )
