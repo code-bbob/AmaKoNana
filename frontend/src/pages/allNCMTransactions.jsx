@@ -4,7 +4,16 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Calendar, ChevronLeft, ChevronRight, Search, Plus, ArrowLeft } from 'lucide-react'
+import { Checkbox } from "@/components/ui/checkbox"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Calendar, ChevronLeft, ChevronRight, Search, Plus, ArrowLeft, Trash2 } from 'lucide-react'
 import useAxios from '@/utils/useAxios'
 import { format } from 'date-fns'
 import { useNavigate, useParams } from 'react-router-dom'
@@ -29,11 +38,28 @@ export default function AllNCMTransactions() {
     count: 0
   })
 
+  // Query string of the list currently shown, so "select all" deletes exactly what is listed
+  const [listQuery, setListQuery] = useState('')
+  const [selectedIds, setSelectedIds] = useState(new Set())
+  const [allMatchingSelected, setAllMatchingSelected] = useState(false)
+  const [showDeleteDialog, setShowDeleteDialog] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+
+  const listUrl = (query) =>
+    `alltransaction/ncmtransaction/branch/${branchId}/${query ? `?${query}` : ''}`
+
+  const clearSelection = () => {
+    setSelectedIds(new Set())
+    setAllMatchingSelected(false)
+  }
+
   async function fetchPaginatedData(url) {
     setLoading(true)
     try {
       const response = await api.get(url)
       setTransactions(response.data.results)
+      clearSelection()
       setMetadata({
         next: response.data.next,
         previous: response.data.previous,
@@ -49,7 +75,8 @@ export default function AllNCMTransactions() {
   }
 
   useEffect(() => {
-    fetchPaginatedData(`alltransaction/ncmtransaction/branch/${branchId}/`)
+    setListQuery('')
+    fetchPaginatedData(listUrl(''))
   }, [branchId])
 
   const handleTransactionClick = (e, id) => {
@@ -61,8 +88,9 @@ export default function AllNCMTransactions() {
     e.preventDefault()
     setLoading(true)
     try {
-      const url = `alltransaction/ncmtransaction/branch/${branchId}/?search=${localSearchTerm}`
-      await fetchPaginatedData(url)
+      const query = new URLSearchParams({ search: localSearchTerm }).toString()
+      setListQuery(query)
+      await fetchPaginatedData(listUrl(query))
       setCurrentPage(1)
     } catch {
       setError('Failed to search transactions')
@@ -74,12 +102,50 @@ export default function AllNCMTransactions() {
     e.preventDefault()
     setLoading(true)
     try {
-      const url = `alltransaction/ncmtransaction/branch/${branchId}/?start_date=${startDate}&end_date=${endDate}`
-      await fetchPaginatedData(url)
+      const query = new URLSearchParams({ start_date: startDate, end_date: endDate }).toString()
+      setListQuery(query)
+      await fetchPaginatedData(listUrl(query))
       setCurrentPage(1)
     } catch {
       setError('Failed to filter transactions by date')
       setLoading(false)
+    }
+  }
+
+  const pageSelected = transactions.length > 0 && transactions.every(tx => selectedIds.has(tx.id))
+  const selectedCount = allMatchingSelected ? metadata.count : selectedIds.size
+
+  const handleSelectPage = (checked) => {
+    setAllMatchingSelected(false)
+    setSelectedIds(checked ? new Set(transactions.map(tx => tx.id)) : new Set())
+  }
+
+  const handleSelectTransaction = (id, checked) => {
+    setAllMatchingSelected(false)
+    setSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(id)
+      else next.delete(id)
+      return next
+    })
+  }
+
+  const confirmDelete = async () => {
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const url = `alltransaction/ncmtransaction/branch/${branchId}/bulk-delete/`
+      if (allMatchingSelected) {
+        await api.post(listQuery ? `${url}?${listQuery}` : url, { all: true })
+      } else {
+        await api.post(url, { ids: Array.from(selectedIds) })
+      }
+      setShowDeleteDialog(false)
+      await fetchPaginatedData(listUrl(listQuery))
+    } catch (err) {
+      setDeleteError(err.response?.data?.detail || 'Failed to delete transactions')
+    } finally {
+      setDeleting(false)
     }
   }
 
@@ -169,15 +235,62 @@ export default function AllNCMTransactions() {
           </form>
         </div>
 
+        {transactions.length > 0 && (
+          <div className="mb-6 p-4 bg-slate-800 rounded-lg border border-slate-700 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              <div className="flex items-center space-x-2">
+                <Checkbox
+                  id="selectAll"
+                  checked={pageSelected}
+                  onCheckedChange={handleSelectPage}
+                  className="border-slate-400"
+                />
+                <Label htmlFor="selectAll" className="text-white">
+                  Select All ({selectedCount} selected)
+                </Label>
+              </div>
+              {pageSelected && !allMatchingSelected && metadata.count > transactions.length && (
+                <button
+                  type="button"
+                  onClick={() => setAllMatchingSelected(true)}
+                  className="text-sm text-purple-400 hover:underline"
+                >
+                  Select all {metadata.count} transactions on every page
+                </button>
+              )}
+            </div>
+            <Button
+              onClick={() => {
+                setDeleteError('')
+                setShowDeleteDialog(true)
+              }}
+              disabled={selectedCount === 0}
+              size="sm"
+              className="bg-red-600 hover:bg-red-700 text-white"
+            >
+              <Trash2 className="w-4 h-4 mr-2" />
+              Delete Selected ({selectedCount})
+            </Button>
+          </div>
+        )}
+
         <div className="space-y-6">
           {transactions.length > 0 ? (
             transactions.map(tx => (
               <Card
                 key={`${tx.id}-${tx.date}`}
                 onClick={e => handleTransactionClick(e, tx.id)}
-                className="bg-gradient-to-b from-slate-800 to-slate-900 border-none shadow-lg hover:shadow-xl transition-shadow duration-300"
+                className="bg-gradient-to-b from-slate-800 to-slate-900 border-none shadow-lg hover:shadow-xl transition-shadow duration-300 relative"
               >
-                <CardHeader className="border-b border-slate-700">
+                <div className="absolute top-4 left-4 z-10" onClick={e => e.stopPropagation()}>
+                  <Checkbox
+                    aria-label="Select transaction"
+                    checked={selectedIds.has(tx.id)}
+                    onCheckedChange={checked => handleSelectTransaction(tx.id, checked)}
+                    className="border-slate-400"
+                  />
+                </div>
+                <CardHeader className="border-b border-slate-700 pl-12">
                   <CardTitle className="text-lg lg:text-xl font-medium text-white flex flex-col lg:flex-row justify-between items-start lg:items-center">
                     <div>
                       <p className="text-sm">{tx.payment_date}</p>
@@ -244,6 +357,35 @@ export default function AllNCMTransactions() {
       >
         <Plus className="w-6 h-6 lg:w-8 lg:h-8" />
       </Button>
+
+      <Dialog open={showDeleteDialog} onOpenChange={open => !deleting && setShowDeleteDialog(open)}>
+        <DialogContent className="bg-slate-800 border-slate-700 text-white">
+          <DialogHeader>
+            <DialogTitle>Delete {selectedCount} NCM transaction{selectedCount === 1 ? '' : 's'}?</DialogTitle>
+            <DialogDescription className="text-slate-300">
+              This cannot be undone. The NCM due will be adjusted. Linked sales are not deleted.
+            </DialogDescription>
+          </DialogHeader>
+          {deleteError && <p className="text-sm text-red-400">{deleteError}</p>}
+          <DialogFooter>
+            <Button
+              variant="outline"
+              className="text-black"
+              onClick={() => setShowDeleteDialog(false)}
+              disabled={deleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="bg-red-600 hover:bg-red-700 text-white"
+              onClick={confirmDelete}
+              disabled={deleting}
+            >
+              {deleting ? 'Deleting...' : 'Delete'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

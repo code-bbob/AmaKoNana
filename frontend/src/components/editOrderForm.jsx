@@ -66,7 +66,7 @@ function EditOrderForm() {
       online_advance: data.online_advance || "",
       card_advance: data.card_advance || "",
       fonepay_advance: data.fonepay_advance || "",
-      remaining_received: data.remaining_received,
+      remaining_received: data.remaining_received || null,
       remaining_received_method: data.remaining_received_method || "cash",
       cash_remaining: data.cash_remaining || "",
       online_remaining: data.online_remaining || "",
@@ -96,6 +96,14 @@ function EditOrderForm() {
     };
     fetchOrder();
   }, [orderId]);
+
+  // null remaining_received means "not entered yet", so default to the amount still due.
+  // An empty string means the user cleared the field, i.e. nothing received.
+  const getRemainingReceived = (data) => {
+    if (data.remaining_received !== null) return data.remaining_received;
+    const due = (parseFloat(data.total_amount) || 0) - (parseFloat(data.advance_received) || 0);
+    return due > 0 ? Math.round(due * 100) / 100 : '';
+  };
 
   const todaysDate = () => new Date().toISOString().split('T')[0];
 
@@ -195,6 +203,11 @@ function EditOrderForm() {
         fonepayAdvance = parseFloat(formData.fonepay_advance) || 0;
       }
       
+      const remainingReceived = parseFloat(getRemainingReceived(formData)) || 0;
+      const remainingReceivedDate = remainingReceived > 0
+        ? (formData.remaining_received_date || todaysDate())
+        : null;
+
       // Calculate remaining fields based on payment method
       let cashRemaining = 0;
       let onlineRemaining = 0;
@@ -203,13 +216,13 @@ function EditOrderForm() {
       
       if (!formData.is_ncm) {
         if (formData.remaining_received_method === 'cash') {
-          cashRemaining = parseFloat(formData.remaining_received) || 0;
+          cashRemaining = remainingReceived;
         } else if (formData.remaining_received_method === 'online') {
-          onlineRemaining = parseFloat(formData.remaining_received) || 0;
+          onlineRemaining = remainingReceived;
         } else if (formData.remaining_received_method === 'card') {
-          cardRemaining = parseFloat(formData.remaining_received) || 0;
+          cardRemaining = remainingReceived;
         } else if (formData.remaining_received_method === 'fonepay') {
-          fonepayRemaining = parseFloat(formData.remaining_received) || 0;
+          fonepayRemaining = remainingReceived;
         } else if (formData.remaining_received_method === 'mixed') {
           cashRemaining = parseFloat(formData.cash_remaining) || 0;
           onlineRemaining = parseFloat(formData.online_remaining) || 0;
@@ -248,13 +261,13 @@ function EditOrderForm() {
   formDataToSend.append('prepaid_method', ncmFields.prepaid_method);
   formDataToSend.append('cod_amount', ncmFields.cod_amount);
   formDataToSend.append('delivery_charge', ncmFields.delivery_charge);
-  formDataToSend.append('remaining_received', formData.remaining_received);
+  formDataToSend.append('remaining_received', remainingReceived || '');
   formDataToSend.append('remaining_received_method', formData.remaining_received_method || '');
   formDataToSend.append('cash_remaining', cashRemaining);
   formDataToSend.append('online_remaining', onlineRemaining);
   formDataToSend.append('card_remaining', cardRemaining);
   formDataToSend.append('fonepay_remaining', fonepayRemaining);
-  formDataToSend.append('remaining_received_date', formData.remaining_received_date);
+  formDataToSend.append('remaining_received_date', remainingReceivedDate || '');
         formDataToSend.append('due_date', formData.due_date || '');
         
         formData.items.forEach((item, index) => {
@@ -291,13 +304,13 @@ function EditOrderForm() {
           card_advance: cardAdvance,
           fonepay_advance: fonepayAdvance,
           ...ncmFields,
-          remaining_received: formData.remaining_received,
+          remaining_received: remainingReceived || null,
           remaining_received_method: formData.remaining_received_method || '',
           cash_remaining: cashRemaining,
           online_remaining: onlineRemaining,
           card_remaining: cardRemaining,
           fonepay_remaining: fonepayRemaining,
-          remaining_received_date: formData.remaining_received_date,
+          remaining_received_date: remainingReceivedDate,
           status: formData.status,
           due_date: formData.due_date || '',
           items: itemsForUpdate
@@ -498,9 +511,9 @@ function EditOrderForm() {
                     id="remaining_received"
                     name="remaining_received"
                     onWheel={handleWheel}
-                    value={formData.remaining_received || ''}
+                    value={getRemainingReceived(formData)}
                     onChange={handleChange}
-                    className="bg-slate-700 border-slate-600 text-white focus:ring-purple-500 focus:border-purple-500"
+                    className="bg-slate-700 border-slate-600 text-red-400 focus:ring-purple-500 focus:border-purple-500"
                     placeholder="Enter remaining received"
                   />
                 </div>

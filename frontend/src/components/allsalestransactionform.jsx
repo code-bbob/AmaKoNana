@@ -621,6 +621,18 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
     setFormData((prev) => ({ ...prev, sales: updated }));
   };
 
+  // Clear the master discount and remove the discount from all lines
+  const unapplyDiscountFromAll = () => {
+    setMasterDiscount("");
+    const updated = formData.sales.map((line) => ({
+      ...line,
+      discount_type: "percent",
+      discount_value: "",
+    }));
+    updated.forEach(recalcLine);
+    setFormData((prev) => ({ ...prev, sales: updated }));
+  };
+
   const handleRemoveSale = (index) => {
     const newSales = formData.sales.filter((_, i) => i !== index);
     setFormData({ ...formData, sales: newSales });
@@ -2621,6 +2633,16 @@ function AllSalesTransactionForm({ isExchange = false, isEdit = false }) {
                     onClick={() => setShowSettingsDialog(false)}
                   >
                     Close
+                  </Button>
+                  <Button
+                    type="button"
+                    className="bg-red-600 hover:bg-red-700 text-white"
+                    onClick={() => {
+                      unapplyDiscountFromAll();
+                      setShowSettingsDialog(false);
+                    }}
+                  >
+                    Unapply to All
                   </Button>
                   <Button
                     type="button"

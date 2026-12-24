@@ -259,6 +259,9 @@ function OrdersPage(){
                         <div className="flex text-xs  md:text-sm justify-between">
                           <p className='text-lg text-purple-500'>Bill : {order.bill_no}</p>
                         <p>Delivery Date : {order.due_date}</p>
+                        {order.status === 'completed' && order.completed_date && (
+                          <p className="text-green-400">Completed Date : {order.completed_date}</p>
+                        )}
                         <p>Branch: {order.branch_name}</p>
                         </div>
                       <div className='flex justify-between'>
