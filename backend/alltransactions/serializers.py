@@ -619,8 +619,13 @@ class SalesTransactionSerializer(serializers.ModelSerializer):
             })
             
         elif is_ncm and old_is_ncm:
+            # The NCM transaction may already have been deleted from the NCM page
             ncm_transaction = NCMTransaction.objects.filter(all_sales_transaction=instance).first()
-            ncm_transaction.delete()
+            if ncm_transaction:
+                ncm = ncm_transaction.ncm
+                ncm_transaction.delete()
+            else:
+                ncm = NCM.objects.filter(enterprise=instance.enterprise, branch=instance.branch).first()
 
             new_ncm_amount = instance.cod_amount - instance.delivery_charge
             print("New NCM amount:", new_ncm_amount)
@@ -628,7 +633,7 @@ class SalesTransactionSerializer(serializers.ModelSerializer):
                 desc += f"(Prepaid)"
             new_ncm_transaction = NCMTransactionSerializer().create({
                     'amount': new_ncm_amount,
-                    'ncm': ncm_transaction.ncm,
+                    'ncm': ncm,
                     'desc': desc,
                     'all_sales_transaction': instance,
                     'date': instance.date,

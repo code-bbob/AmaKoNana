@@ -1,4 +1,5 @@
 from django.shortcuts import render
+from django.db.models.functions import Coalesce
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
 from .models import Order, OrderItem
@@ -28,12 +29,6 @@ class OrderView(APIView):
         end_date = request.GET.get('end_date', None)
         search = request.GET.get('search', None)
         orders = Order.objects.filter(enterprise=request.user.employee.enterprise, branch=branch)
-        if start_date and end_date:
-            orders = Order.objects.filter(enterprise=request.user.employee.enterprise, branch=branch, due_date__range=[start_date, end_date])
-        elif start_date:
-            orders = Order.objects.filter(enterprise=request.user.employee.enterprise, branch=branch, due_date__gte=start_date)
-        elif end_date:
-            orders = Order.objects.filter(enterprise=request.user.employee.enterprise, branch=branch, due_date__lte=end_date)
         if search:
             orders_cname = orders.filter(customer_name__icontains=search)
             orders_cphone = orders.filter(customer_phone__icontains=search)
@@ -49,7 +44,20 @@ class OrderView(APIView):
         if status:
             orders = orders.filter(status=status)
 
-        orders = orders.order_by('due_date')
+        # Completed orders are filtered and sorted by completion date, others by delivery date.
+        # Orders completed before completed_date existed fall back to the payment/delivery date.
+        date_field = 'due_date'
+        if status == 'completed':
+            date_field = 'effective_completed_date'
+            orders = orders.annotate(
+                effective_completed_date=Coalesce('completed_date', 'remaining_received_date', 'due_date')
+            )
+        if start_date:
+            orders = orders.filter(**{f'{date_field}__gte': start_date})
+        if end_date:
+            orders = orders.filter(**{f'{date_field}__lte': end_date})
+
+        orders = orders.order_by(date_field)
         paginator = PageNumberPagination()
         paginator.page_size = 5  # Set the page size here
         paginated_orders = paginator.paginate_queryset(orders, request)

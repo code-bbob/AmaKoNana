@@ -1457,6 +1457,22 @@ class DebtorTransactionView(APIView):
         return Response("Deleted", status=status.HTTP_204_NO_CONTENT)
 
 
+def filter_ncm_transactions(ncm_transactions, params):
+    """Apply the search/date filters shared by the NCM list and bulk delete."""
+    query = params.get('search')
+    start_date = parse_date(params.get('start_date') or '')
+    end_date = parse_date(params.get('end_date') or '')
+
+    if query:
+        # allow searching by description or branch name just like debtors
+        ncm_transactions = ncm_transactions.filter(
+            Q(desc__icontains=query) | Q(branch__name__icontains=query)
+        )
+    if start_date and end_date:
+        ncm_transactions = ncm_transactions.filter(date__range=(start_date, end_date))
+    return ncm_transactions
+
+
 class NCMTransactionView(APIView):
     """CRUD API for NCMTransaction objects.
 
@@ -1472,10 +1488,6 @@ class NCMTransactionView(APIView):
         enterprise = request.user.employee.enterprise
         ncm_transactions = NCMTransaction.objects.filter(enterprise=enterprise, branch=branch)
 
-        query = request.GET.get('search')
-        start_date = request.GET.get('start_date')
-        end_date = request.GET.get('end_date')
-
         if pk:
             ncm_transactions = NCMTransaction.objects.filter(id=pk, enterprise=enterprise).first()
             serializer = NCMTransactionSerializer(ncm_transactions)
@@ -1485,21 +1497,7 @@ class NCMTransactionView(APIView):
         if ncm_pk:
             ncm_transactions = ncm_transactions.filter(ncm=ncm_pk)
 
-        if query:
-            # allow searching by description or branch name just like debtors
-            ncm_transactions = ncm_transactions.filter(
-                Q(desc__icontains=query) | Q(branch__name__icontains=query)
-            )
-
-        if start_date and end_date:
-            start_date = parse_date(start_date)
-            end_date = parse_date(end_date)
-
-        if start_date and end_date:
-            ncm_transactions = ncm_transactions.filter(
-                date__range=(start_date, end_date)
-            )
-
+        ncm_transactions = filter_ncm_transactions(ncm_transactions, request.GET)
         ncm_transactions = ncm_transactions.order_by('-date','-id')
 
         paginator = PageNumberPagination()
@@ -1543,15 +1541,51 @@ class NCMTransactionView(APIView):
         role = request.user.employee.role
         if role != "Admin":
             return Response("Unauthorized")
-        ncm_transaction = NCMTransaction.objects.filter(id=pk).first()
-        ncm = ncm_transaction.ncm if ncm_transaction else None
-        if ncm: 
-            ncm.due -= ncm_transaction.amount
-            ncm.save()
+        ncm_transaction = NCMTransaction.objects.filter(id=pk, enterprise=request.user.employee.enterprise).first()
         if not ncm_transaction:
             return Response("NCM Transaction not found", status=status.HTTP_404_NOT_FOUND)
+        # NCMTransaction.delete() also takes the amount off the NCM due
         ncm_transaction.delete()
         return Response("Deleted", status=status.HTTP_204_NO_CONTENT)
+
+
+class NCMTransactionBulkDeleteView(APIView):
+    """Delete several NCM transactions of a branch at once.
+
+    Body is either ``{"ids": [...]}`` or ``{"all": true}``. The latter deletes
+    everything matching the same query params the list endpoint accepts.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    @transaction.atomic
+    def post(self, request, branch):
+        employee = request.user.employee
+        if employee.role != "Admin":
+            return Response({"detail": "Only admins can delete NCM transactions."}, status=status.HTTP_403_FORBIDDEN)
+
+        ncm_transactions = NCMTransaction.objects.filter(enterprise=employee.enterprise, branch=branch)
+        if request.data.get('all') is True:
+            ncm_transactions = filter_ncm_transactions(ncm_transactions, request.GET)
+        else:
+            ids = request.data.get('ids')
+            if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+                return Response({"detail": "Select at least one transaction."}, status=status.HTTP_400_BAD_REQUEST)
+            ncm_transactions = ncm_transactions.filter(id__in=ids)
+
+        # Lock the rows so the amounts taken off the due match what is deleted
+        rows = list(ncm_transactions.select_for_update(of=('self',)).values_list('id', 'ncm_id', 'amount'))
+        amounts = {}
+        for _, ncm_id, amount in rows:
+            if ncm_id:
+                amounts[ncm_id] = amounts.get(ncm_id, 0) + (amount or 0)
+        for ncm in NCM.objects.select_for_update().filter(id__in=amounts):
+            ncm.due = (ncm.due or 0) - amounts[ncm.id]
+            ncm.save(update_fields=['due'])
+
+        # Queryset delete skips NCMTransaction.delete(), so the due is only adjusted above
+        NCMTransaction.objects.filter(id__in=[row[0] for row in rows]).delete()
+        return Response({"deleted": len(rows)})
     
 
 class VendorStatementView(APIView):

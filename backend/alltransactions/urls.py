@@ -78,5 +78,6 @@ urlpatterns = [
 
     path('ncmtransaction/', views.NCMTransactionView.as_view(), name='ncmtransaction'),
     path('ncmtransaction/branch/<int:branch>/', views.NCMTransactionView.as_view(), name='ncmtransaction'),
+    path('ncmtransaction/branch/<int:branch>/bulk-delete/', views.NCMTransactionBulkDeleteView.as_view(), name='ncmtransactionbulkdelete'),
     path('ncmtransaction/<int:pk>/', views.NCMTransactionView.as_view(), name='ncmtransaction'),
 ]

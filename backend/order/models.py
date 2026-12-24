@@ -57,6 +57,8 @@ class Order(models.Model):
     enterprise = models.ForeignKey('enterprise.Enterprise', on_delete=models.CASCADE)
     branch = models.ForeignKey('enterprise.Branch', on_delete=models.CASCADE)
     due_date = models.DateField(null=True, blank=True)
+    # Set by the serializer when the status changes to completed
+    completed_date = models.DateField(null=True, blank=True, editable=False)
 
     @property
     def effective_advance_method(self):

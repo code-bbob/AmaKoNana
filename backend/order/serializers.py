@@ -1,5 +1,6 @@
 from rest_framework.serializers import ModelSerializer
 from rest_framework import serializers
+from django.utils import timezone
 from .models import Order, OrderItem
 
 class OrderItemSerializer(ModelSerializer):
@@ -16,12 +17,15 @@ class OrderSerializer(ModelSerializer):
     class Meta:
         model = Order
         fields = '__all__'
+        read_only_fields = ['completed_date']
 
     def get_branch_name(self, obj):
         return obj.branch.name if obj.branch else None
 
     def create(self, validated_data):
         items_data = validated_data.pop('items')
+        if validated_data.get('status') == 'completed':
+            validated_data['completed_date'] = timezone.localdate()
         order = Order.objects.create(**validated_data)
         for item_data in items_data:
             OrderItem.objects.create(order=order, **item_data)
@@ -59,6 +63,11 @@ class OrderSerializer(ModelSerializer):
             elif 'items' in self.initial_data:
                 items_data = self.initial_data['items']
         
+        # Stamp the completion date only when the status actually changes
+        new_status = validated_data.get('status', instance.status)
+        if new_status != instance.status:
+            validated_data['completed_date'] = timezone.localdate() if new_status == 'completed' else None
+
         # Update scalar fields
         instance = super().update(instance, validated_data)
 
