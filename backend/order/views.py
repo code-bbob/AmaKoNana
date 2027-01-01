@@ -227,13 +227,13 @@ class OrderReportVie(APIView):
             report_end_date = end_date
         elif start_date and not end_date:
             report_start_date = start_date
-            report_end_date = timezone.now().date() 
+            report_end_date = timezone.localdate() 
         elif not start_date and end_date:
             report_start_date = '2000-01-01'  # Arbitrary early date
             report_end_date = end_date
         else:
-            report_start_date = timezone.now().date()
-            report_end_date = timezone.now().date()
+            report_start_date = timezone.localdate()
+            report_end_date = timezone.localdate()
         enterprise = request.user.employee.enterprise
         list = []
         total_cash_amount = 0

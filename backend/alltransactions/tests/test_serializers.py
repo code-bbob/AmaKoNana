@@ -456,8 +456,36 @@ class NCMSerializerTestCase(TestCase):
         self.assertTrue(serializer.is_valid(), serializer.errors)
         tx = serializer.save()
         self.ncm.refresh_from_db()
-        # due should decrease by 200
-        self.assertEqual(self.ncm.due, 800)
+        # amounts are signed: a positive amount adds to the due
+        self.assertEqual(self.ncm.due, 1200)
+
+    def test_ncm_transaction_edit_only_applies_the_difference(self):
+        from alltransactions.models import NCM
+        from alltransactions.serializers import NCMTransactionSerializer
+        from enterprise.models import Branch
+
+        serializer = NCMTransactionSerializer(data={
+            'date': datetime.date.today(), 'amount': 200,
+            'enterprise': self.enterprise.id, 'ncm': self.ncm.id,
+        })
+        serializer.is_valid(raise_exception=True)
+        tx = serializer.save()
+        branch = Branch.objects.create(name="Second", enterprise=self.enterprise)
+        branch_ncm = NCM.objects.create(enterprise=self.enterprise, branch=branch, due=0)
+
+        # (edit, due on the original NCM, due on the second branch's NCM)
+        for edit, due, branch_due in (
+            ({'amount': 300}, 1300, 0),
+            ({'desc': 'note'}, 1300, 0),
+            ({'amount': -50}, 950, 0),
+            ({'branch': branch.id}, 1000, -50),
+        ):
+            serializer = NCMTransactionSerializer(tx, data=edit, partial=True)
+            serializer.is_valid(raise_exception=True)
+            tx = serializer.save()
+            self.ncm.refresh_from_db()
+            branch_ncm.refresh_from_db()
+            self.assertEqual((self.ncm.due, branch_ncm.due), (due, branch_due), edit)
 
     def test_sales_transaction_creates_matching_ncm_tx(self):
         # ensure SalesTransactionSerializer links ncm correctly

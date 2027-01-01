@@ -5,6 +5,7 @@ import random
 from decimal import Decimal
 from .serializers import PurchaseTransactionSerializer,PurchaseReturnSerializer,SalesTransactionSerializer,SalesReturnSerializer,VendorSerializer,VendorTransactionSerializer,EmployeeTransactionSerializer, ExpensesSerializer, WithdrawalSerializer, ClosingCashSerializer, CustomerSerializer
 from enterprise.models import Branch
+from enterprise.permissions import IsAdminRole
 from rest_framework.views import APIView
 from rest_framework import status
 from .models import PurchaseTransaction,SalesTransaction,Vendor,VendorTransactions,SalesReturn,Purchase,Sales,PurchaseReturn,EmployeeTransactions, Expenses
@@ -636,7 +637,7 @@ class StatsView(APIView):
         end_date = request.GET.get('end_date')
 
         if not start_date or not end_date:
-            today = timezone.now().date()
+            today = timezone.localdate()
             start_date = today.replace(day=1)  # First day of the current month
             end_date = today
         
@@ -803,8 +804,8 @@ class SalesReportView(APIView):
         if branch:
             sales = sales.filter(sales_transaction__branch = branch)
         if search:
-            first_date_of_month = timezone.now().date().replace(day=1)
-            today = timezone.now().date()
+            first_date_of_month = timezone.localdate().replace(day=1)
+            today = timezone.localdate()
             sales = sales.filter(product__brand__name__icontains = search)
             sales = sales.filter(sales_transaction__date__range=(first_date_of_month,today))
         
@@ -825,7 +826,7 @@ class SalesReportView(APIView):
         
         sales = sales.order_by('sales_transaction__date','sales_transaction__method','id') 
         if not search and not start_date and not end_date:
-            sales = sales.filter(sales_transaction__date = timezone.now().date())
+            sales = sales.filter(sales_transaction__date = timezone.localdate())
 
         count = sales.count()
 
@@ -895,8 +896,8 @@ class PurchaseReportView(APIView):
         if branch:
             purchases = purchases.filter(purchase_transaction__branch=branch)
         if search:
-            first_date_of_month = timezone.now().date().replace(day=1)
-            today = timezone.now().date()
+            first_date_of_month = timezone.localdate().replace(day=1)
+            today = timezone.localdate()
             purchases = purchases.filter(product__brand__name__icontains=search)
             purchases = purchases.filter(purchase_transaction__date__range=(first_date_of_month, today))
         if product:
@@ -906,7 +907,7 @@ class PurchaseReportView(APIView):
             end_date = parse_date(end_date)
             purchases = purchases.filter(purchase_transaction__date__range=(start_date, end_date))
         if not search and not start_date and not end_date:
-            purchases = purchases.filter(purchase_transaction__date=timezone.now().date())
+            purchases = purchases.filter(purchase_transaction__date=timezone.localdate())
         
         purchases = purchases.order_by('purchase_transaction__date', 'id')
 
@@ -1509,9 +1510,14 @@ class NCMTransactionView(APIView):
 
     def post(self, request):
         data = request.data
-        data['enterprise'] = request.user.employee.enterprise.id
+        enterprise = request.user.employee.enterprise
+        data['enterprise'] = enterprise.id
+        # Link to the same NCM account whose due the serializer updates
+        ncm = NCM.objects.filter(enterprise=enterprise, branch=data.get('branch') or None).first()
+        if not ncm:
+            return Response({"detail": "This branch has no NCM account."}, status=status.HTTP_400_BAD_REQUEST)
+        data['ncm'] = ncm.id
         serializer = NCMTransactionSerializer(data=data)
-        data['ncm'] = NCM.objects.filter(enterprise=request.user.employee.enterprise).first().id
         if serializer.is_valid(raise_exception=True):
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
@@ -1754,7 +1760,7 @@ class ProductTransferView(APIView):
         from_branch = request.data.get('from_branch')
         to_branch = request.data.get('to_branch')
         # date = request.data.get('date')
-        date = timezone.now().date()  # Use current date for transfer
+        date = timezone.localdate()  # Use current date for transfer
         products = request.data.get('products')
         print("This is products: ", products)
 
@@ -2002,7 +2008,7 @@ class ExpensesReportView(APIView):
 
         # Default to today's expenses/withdrawals when no filters/search provided
         if not search and not start_date and not end_date:
-            today = timezone.now().date()
+            today = timezone.localdate()
             expenses = expenses.filter(date=today)
             withdrawals = withdrawals.filter(date=today)
 
@@ -2182,7 +2188,7 @@ class WithdrawalReportView(APIView):
             ed = parse_date(end_date); withdrawals = withdrawals.filter(date__lte=ed) if ed else withdrawals
 
         if not search and not start_date and not end_date:
-            withdrawals = withdrawals.filter(date=timezone.now().date())
+            withdrawals = withdrawals.filter(date=timezone.localdate())
 
         withdrawals = withdrawals.order_by('date', 'id')
 
@@ -2204,6 +2210,249 @@ class WithdrawalReportView(APIView):
             'total_withdrawals': total,
         })
         return Response(rows)
+
+
+def build_income_expense_report(enterprise, branch, report_start_date, report_end_date):
+    """Build the income-expense report for a date range.
+
+    Starts from the closing cash of the day before ``report_start_date``. If that day was
+    never closed, the range is extended back to the day after the last closing cash.
+    """
+    total_cash_income = 0
+    total_online_income = 0
+    total_card_income = 0
+    total_fonepay_income = 0
+    total_cash_expense = 0
+    total_online_expense = 0
+    total_card_expense = 0
+    total_income = 0
+    total_expense = 0
+    total_withdrawal = 0
+    # Sales
+    message = None
+    closing_cash = ClosingCash.objects.filter(enterprise=enterprise, branch=branch,date=report_start_date - timedelta(days=1))
+    closing_cash = closing_cash.order_by('-date', '-id')  # Get the latest closing cash before the report start date
+    if closing_cash.exists() == False:
+        closing_cash = ClosingCash.objects.filter(enterprise=enterprise,branch=branch, date__lte=report_start_date).order_by('-date').first()
+        if closing_cash and closing_cash.date == report_start_date:
+            message =f"Your cash was already closed for the report start date of {report_start_date}."
+        elif closing_cash:
+            required_date = closing_cash.date + timedelta(days=1)
+            message= f"Your closing cash for the previous date was not set. Now using the last closing cash of {closing_cash.date} to generate the report. The generated report will start from {required_date}."
+            report_start_date = required_date
+    else:
+        closing_cash = closing_cash.first()
+    sales = SalesTransaction.objects.filter(enterprise=enterprise,branch=branch, date__range=(report_start_date, report_end_date))
+    sales = sales.exclude(method='transfer')
+    if branch:
+        sales = sales.filter(branch=branch)
+    list1=[]
+    for sale in sales:
+        desc = ""
+        if sale.is_sale_exchange:
+            desc += "Sale Exchange for balance amounting to " + str(sale.exchange_previous_balance) + ". \nTotal: " + str(sale.total_amount) + ". \t Prev: " + str(sale.exchange_previous_balance) + ". \t Exceeding: " + str(sale.exchange_exceeded_amount) + ". \nProducts: "
+        for s in sale.sales.all():
+            desc += f"{s.product.name} (x{s.quantity}), \n "
+        sale.description = desc.rstrip(", ")      
+        list1.append({
+            'id': sale.id,
+            'bill_no': sale.bill_no,
+            'net_amount': sale.amount_paid,
+            'description': sale.description,
+            'remark': sale.remark,
+            'method': sale.method,
+            'cash_amount': sale.cash_amount,
+            'card_amount': sale.card_amount,
+            'online_amount': sale.online_amount,
+            'fonepay_amount': sale.fonepay_amount,
+            'type': 'Sale',
+            'date': sale.date
+        })
+        total_cash_income += sale.cash_amount or 0
+        total_card_income += sale.card_amount or 0
+        total_online_income += sale.online_amount or 0
+        total_fonepay_income += sale.fonepay_amount or 0
+        total_income += sale.amount_paid or 0
+
+    orders = Order.objects.filter(enterprise=enterprise, received_date__range=(report_start_date, report_end_date))
+    if branch:
+        orders = orders.filter(branch=branch)
+    for order in orders:
+        desc = "Order's Advanced Payment for: "
+        for o in order.items.all():
+            desc += f"{o.item}), \n "
+        order.description = desc.rstrip(", ")
+        method = order.effective_advance_method
+        list1.append({
+            'id': order.id,
+            'bill_no': order.bill_no,
+            'net_amount': order.advance_received,
+            'description': order.description,
+            'method': method,
+            'type': 'Order',
+            'status': order.status,
+            'date': order.received_date
+        })
+        if method == 'cash':
+            total_cash_income += order.advance_received or 0
+        elif method == 'card':
+            total_card_income += order.advance_received or 0
+        elif method == 'online':
+            total_online_income += order.advance_received or 0
+        elif method == 'fonepay':
+            total_fonepay_income += order.advance_received or 0
+        elif method == 'mixed':
+            total_cash_income += order.cash_advance or 0
+            total_card_income += order.card_advance or 0
+            total_online_income += order.online_advance or 0
+            total_fonepay_income += order.fonepay_advance or 0
+        total_income += order.advance_received or 0
+
+    remaining_payment_orders = Order.objects.filter(enterprise=enterprise, remaining_received_date__range=(report_start_date, report_end_date))
+    if branch:
+        remaining_payment_orders = remaining_payment_orders.filter(branch=branch)
+
+    for order in remaining_payment_orders:
+        desc = "Order's Remaining Payment for: "
+        for o in order.items.all():
+            desc += f"{o.item}), \n "
+        order.description = desc.rstrip(", ")
+        method = order.effective_remaining_method
+        list1.append({
+            'id': order.id,
+            'bill_no': order.bill_no,
+            'net_amount': order.remaining_received,
+            'description': order.description,
+            'method': method,
+            'type': 'Order',
+            'status': order.status,
+            'date': order.remaining_received_date
+        })
+        if method == 'cash':
+            total_cash_income += order.remaining_received or 0
+        elif method == 'card':
+            total_card_income += order.remaining_received or 0
+        elif method == 'online':
+            total_online_income += order.remaining_received or 0
+        elif method == 'fonepay':
+            total_fonepay_income += order.remaining_received or 0
+        elif method == 'mixed':
+            total_cash_income += order.cash_remaining or 0
+            total_card_income += order.card_remaining or 0
+            total_online_income += order.online_remaining or 0
+            total_fonepay_income += order.fonepay_remaining or 0
+        total_income += order.remaining_received or 0
+
+    dts = DebtorTransaction.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
+    if branch:
+        dts = dts.filter(branch=branch)
+
+    for dt in dts:
+        if dt.method == 'credit':
+            continue
+        list1.append({
+            'id': dt.id,
+            'bill_no': 'Debtor Transaction',
+            'net_amount': dt.amount,
+            'description': f"Debtor Transaction for {dt.debtor.name}: {dt.desc}",
+            'method': dt.method,
+            'date': dt.date,
+            'type': 'Debtor Transaction',
+        })
+        if dt.method == 'cash':
+            if dt.amount > 0:
+                total_cash_income += dt.amount or 0
+            else:
+                total_cash_expense += -dt.amount or 0
+        elif dt.method == 'card':
+            if dt.amount > 0:
+                total_card_income += dt.amount or 0
+            else:
+                total_card_expense += -dt.amount or 0
+        elif dt.method == 'online':
+            if dt.amount > 0:
+                total_online_income += dt.amount or 0
+            else:
+                total_online_expense += -dt.amount or 0
+        if dt.amount > 0:
+            total_income += dt.amount or 0
+        else:
+            total_expense += -dt.amount or 0
+
+    expenses = Expenses.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
+    if branch:
+        expenses = expenses.filter(branch=branch)
+    for exp in expenses:
+        list1.append({
+            'id': exp.id,
+            'bill_no': 'Expense',
+            'net_amount': -exp.amount,
+            'description': f"{exp.desc}",
+            'method': exp.method,
+            'type': 'Expense',
+            'date': exp.date
+        })
+        if exp.method == 'cash':
+            total_cash_expense += exp.amount or 0
+        elif exp.method == 'card':
+            total_card_expense += exp.amount or 0
+        elif exp.method == 'online':
+            total_online_expense += exp.amount or 0
+        total_expense += exp.amount or 0
+
+    withdrawals = Withdrawal.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
+    if branch:
+        withdrawals = withdrawals.filter(branch=branch)
+    for wd in withdrawals:
+        withdrawer = wd.employee.user.name if wd.employee else 'Unknown'
+        list1.append({
+            'id': wd.id,
+            'bill_no': 'Withdrawal',
+            'net_amount': -wd.amount,
+            'description': f"{wd.description} (By {withdrawer})" if wd.description else f"Withdrawal by {withdrawer}",
+            'method': 'N/A',
+            'type': 'Withdrawal',
+            'date': wd.date
+        })
+        total_withdrawal += wd.amount or 0
+    
+    sort_order = {
+        "cash" : 1,
+        "card" : 2,
+        "online" : 3,
+        "fonepay" : 4,
+        "mixed" : 5,
+        "credit" : 6,
+        "loyalty":7,
+        "N/A" : 8,
+        "transfer": 9,
+        "cheque": 10,
+    }
+    unknown_priority = len(sort_order) + 1
+    net_cash_in_hand = (closing_cash.amount if closing_cash else 0) + total_cash_income - total_cash_expense - total_withdrawal
+    list1.sort(key=lambda x: (
+        x["date"],              # 1st: date (ascending)
+        sort_order.get(x["method"], unknown_priority)   # 2nd: type priority
+    ))
+
+    report = {
+        'transactions' : list1,
+        'total_cash_income': total_cash_income,
+        'total_cash_expense': total_cash_expense,
+        'total_online_income': total_online_income,
+        'total_online_expense': total_online_expense,
+        'total_card_income': total_card_income,
+        'total_card_expense': total_card_expense,
+        'total_fonepay_income': total_fonepay_income,
+        'previous_closing_cash': closing_cash.amount if closing_cash else 0,
+        'net_cash_in_hand': net_cash_in_hand,
+        'total_income': total_income,
+        'total_expense': total_expense,
+        'total_withdrawal': total_withdrawal,
+    }
+    if message:
+        report['message'] = message
+    return report
 
 
 class IncomeExpenseReportView(APIView):
@@ -2229,254 +2478,16 @@ class IncomeExpenseReportView(APIView):
 
         start_date = request.GET.get('start_date')
         end_date = request.GET.get('end_date')
-        total_cash_income = 0
-        total_online_income = 0
-        total_card_income = 0
-        total_fonepay_income = 0
-        total_cash_expense = 0
-        total_online_expense = 0
-        total_card_expense = 0
-        total_income = 0
-        total_expense = 0
-        total_withdrawal = 0
         if start_date:
             report_start_date = parse_date(start_date)
         else:
-            report_start_date = timezone.now().date()
+            report_start_date = timezone.localdate()
 
         if end_date:
             report_end_date = parse_date(end_date)
         else:
-            report_end_date = timezone.now().date()
-        # Sales
-        message = None
-        closing_cash = ClosingCash.objects.filter(enterprise=enterprise, branch=branch,date=report_start_date - timedelta(days=1))
-        closing_cash = closing_cash.order_by('-date', '-id')  # Get the latest closing cash before the report start date
-        if closing_cash.exists() == False:
-            closing_cash = ClosingCash.objects.filter(enterprise=enterprise,branch=branch, date__lte=report_start_date).order_by('-date').first()
-            if closing_cash and closing_cash.date == report_start_date:
-                message =f"Your cash was already closed for the report start date of {report_start_date}."
-            elif closing_cash:
-                required_date = closing_cash.date + timedelta(days=1)
-                message= f"Your closing cash for the previous date was not set. Now using the last closing cash of {closing_cash.date} to generate the report. The generated report will start from {required_date}."
-                report_start_date = required_date
-        else:
-            closing_cash = closing_cash.first()
-        sales = SalesTransaction.objects.filter(enterprise=enterprise,branch=branch, date__range=(report_start_date, report_end_date))
-        sales = sales.exclude(method='transfer')
-        if branch:
-            sales = sales.filter(branch=branch)
-        list1=[]
-        for sale in sales:
-            desc = ""
-            if sale.is_sale_exchange:
-                desc += "Sale Exchange for balance amounting to " + str(sale.exchange_previous_balance) + ". \nTotal: " + str(sale.total_amount) + ". \t Prev: " + str(sale.exchange_previous_balance) + ". \t Exceeding: " + str(sale.exchange_exceeded_amount) + ". \nProducts: "
-            for s in sale.sales.all():
-                desc += f"{s.product.name} (x{s.quantity}), \n "
-            sale.description = desc.rstrip(", ")      
-            list1.append({
-                'id': sale.id,
-                'bill_no': sale.bill_no,
-                'net_amount': sale.amount_paid,
-                'description': sale.description,
-                'remark': sale.remark,
-                'method': sale.method,
-                'cash_amount': sale.cash_amount,
-                'card_amount': sale.card_amount,
-                'online_amount': sale.online_amount,
-                'fonepay_amount': sale.fonepay_amount,
-                'type': 'Sale',
-                'date': sale.date
-            })
-            total_cash_income += sale.cash_amount or 0
-            total_card_income += sale.card_amount or 0
-            total_online_income += sale.online_amount or 0
-            total_fonepay_income += sale.fonepay_amount or 0
-            total_income += sale.amount_paid or 0
-
-        orders = Order.objects.filter(enterprise=enterprise, received_date__range=(report_start_date, report_end_date))
-        if branch:
-            orders = orders.filter(branch=branch)
-        for order in orders:
-            desc = "Order's Advanced Payment for: "
-            for o in order.items.all():
-                desc += f"{o.item}), \n "
-            order.description = desc.rstrip(", ")
-            method = order.effective_advance_method
-            list1.append({
-                'id': order.id,
-                'bill_no': order.bill_no,
-                'net_amount': order.advance_received,
-                'description': order.description,
-                'method': method,
-                'type': 'Order',
-                'status': order.status,
-                'date': order.received_date
-            })
-            if method == 'cash':
-                total_cash_income += order.advance_received or 0
-            elif method == 'card':
-                total_card_income += order.advance_received or 0
-            elif method == 'online':
-                total_online_income += order.advance_received or 0
-            elif method == 'fonepay':
-                total_fonepay_income += order.advance_received or 0
-            elif method == 'mixed':
-                total_cash_income += order.cash_advance or 0
-                total_card_income += order.card_advance or 0
-                total_online_income += order.online_advance or 0
-                total_fonepay_income += order.fonepay_advance or 0
-            total_income += order.advance_received or 0
-
-        remaining_payment_orders = Order.objects.filter(enterprise=enterprise, remaining_received_date__range=(report_start_date, report_end_date))
-        if branch:
-            remaining_payment_orders = remaining_payment_orders.filter(branch=branch)
-
-        for order in remaining_payment_orders:
-            desc = "Order's Remaining Payment for: "
-            for o in order.items.all():
-                desc += f"{o.item}), \n "
-            order.description = desc.rstrip(", ")
-            method = order.effective_remaining_method
-            list1.append({
-                'id': order.id,
-                'bill_no': order.bill_no,
-                'net_amount': order.remaining_received,
-                'description': order.description,
-                'method': method,
-                'type': 'Order',
-                'status': order.status,
-                'date': order.remaining_received_date
-            })
-            if method == 'cash':
-                total_cash_income += order.remaining_received or 0
-            elif method == 'card':
-                total_card_income += order.remaining_received or 0
-            elif method == 'online':
-                total_online_income += order.remaining_received or 0
-            elif method == 'fonepay':
-                total_fonepay_income += order.remaining_received or 0
-            elif method == 'mixed':
-                total_cash_income += order.cash_remaining or 0
-                total_card_income += order.card_remaining or 0
-                total_online_income += order.online_remaining or 0
-                total_fonepay_income += order.fonepay_remaining or 0
-            total_income += order.remaining_received or 0
-
-        dts = DebtorTransaction.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
-        if branch:
-            dts = dts.filter(branch=branch)
-
-        for dt in dts:
-            if dt.method == 'credit':
-                continue
-            list1.append({
-                'id': dt.id,
-                'bill_no': 'Debtor Transaction',
-                'net_amount': dt.amount,
-                'description': f"Debtor Transaction for {dt.debtor.name}: {dt.desc}",
-                'method': dt.method,
-                'date': dt.date,
-                'type': 'Debtor Transaction',
-            })
-            if dt.method == 'cash':
-                if dt.amount > 0:
-                    total_cash_income += dt.amount or 0
-                else:
-                    total_cash_expense += -dt.amount or 0
-            elif dt.method == 'card':
-                if dt.amount > 0:
-                    total_card_income += dt.amount or 0
-                else:
-                    total_card_expense += -dt.amount or 0
-            elif dt.method == 'online':
-                if dt.amount > 0:
-                    total_online_income += dt.amount or 0
-                else:
-                    total_online_expense += -dt.amount or 0
-            if dt.amount > 0:
-                total_income += dt.amount or 0
-            else:
-                total_expense += -dt.amount or 0
-
-        expenses = Expenses.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
-        if branch:
-            expenses = expenses.filter(branch=branch)
-        for exp in expenses:
-            list1.append({
-                'id': exp.id,
-                'bill_no': 'Expense',
-                'net_amount': -exp.amount,
-                'description': f"{exp.desc}",
-                'method': exp.method,
-                'type': 'Expense',
-                'date': exp.date
-            })
-            if exp.method == 'cash':
-                total_cash_expense += exp.amount or 0
-            elif exp.method == 'card':
-                total_card_expense += exp.amount or 0
-            elif exp.method == 'online':
-                total_online_expense += exp.amount or 0
-            total_expense += exp.amount or 0
-
-        withdrawals = Withdrawal.objects.filter(enterprise=enterprise, date__range=(report_start_date, report_end_date))
-        if branch:
-            withdrawals = withdrawals.filter(branch=branch)
-        for wd in withdrawals:
-            withdrawer = wd.employee.user.name if wd.employee else 'Unknown'
-            list1.append({
-                'id': wd.id,
-                'bill_no': 'Withdrawal',
-                'net_amount': -wd.amount,
-                'description': f"{wd.description} (By {withdrawer})" if wd.description else f"Withdrawal by {withdrawer}",
-                'method': 'N/A',
-                'type': 'Withdrawal',
-                'date': wd.date
-            })
-            total_withdrawal += wd.amount or 0
-        
-        sort_order = {
-            "cash" : 1,
-            "card" : 2,
-            "online" : 3,
-            "fonepay" : 4,
-            "mixed" : 5,
-            "credit" : 6,
-            "loyalty":7,
-            "N/A" : 8,
-            "transfer": 9,
-            "cheque": 10,
-        }
-        unknown_priority = len(sort_order) + 1
-        net_cash_in_hand = (closing_cash.amount if closing_cash else 0) + total_cash_income - total_cash_expense - total_withdrawal
-        list1.sort(key=lambda x: (
-            x["date"],              # 1st: date (ascending)
-            sort_order.get(x["method"], unknown_priority)   # 2nd: type priority
-        ))
-
-        report = {
-            'transactions' : list1,
-            'total_cash_income': total_cash_income,
-            'total_cash_expense': total_cash_expense,
-            'total_online_income': total_online_income,
-            'total_online_expense': total_online_expense,
-            'total_card_income': total_card_income,
-            'total_card_expense': total_card_expense,
-            'total_fonepay_income': total_fonepay_income,
-            'previous_closing_cash': closing_cash.amount if closing_cash else 0,
-            'net_cash_in_hand': net_cash_in_hand,
-            'total_income': total_income,
-            'total_expense': total_expense,
-            'total_withdrawal': total_withdrawal,
-        }
-        if message:
-            report['message'] = message
-        return Response(report)
-
-
-
-
+            report_end_date = timezone.localdate()
+        return Response(build_income_expense_report(enterprise, branch, report_start_date, report_end_date))
 
 
 # ── Trim helper ───────────────────────────────────────────────────────────────
@@ -2548,13 +2559,15 @@ class ClosingCashView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
-        """Create or update today's closing cash for a branch.
+        """Create or update today's closing cash for a branch. Admin only.
 
         Request body expects: { "branch": <branch_id>, "amount": <float> }
         Enterprise is inferred from the authenticated user. Date auto-populates.
         If a ClosingCash already exists for today for the branch+enterprise it will be updated.
         Returns the serialized ClosingCash object.
         """
+        if request.user.employee.role != 'Admin':
+            return Response({"detail": IsAdminRole.message}, status=status.HTTP_403_FORBIDDEN)
         enterprise = request.user.employee.enterprise
         branch_id = request.data.get('branch')
         amount = request.data.get('amount')
@@ -2563,7 +2576,7 @@ class ClosingCashView(APIView):
         branch_obj = Branch.objects.filter(id=branch_id, enterprise=enterprise).first()
         if not branch_obj:
             return Response({"detail": "Branch not found"}, status=status.HTTP_404_NOT_FOUND)
-        today = timezone.now().date()
+        today = timezone.localdate()
         closing_cash = ClosingCash.objects.filter(enterprise=enterprise, branch=branch_obj, date=today).first()
         if closing_cash:
             closing_cash.amount = amount
@@ -2588,12 +2601,61 @@ class ClosingCashView(APIView):
         """Optional helper: fetch today's closing cash for a branch (branch query param)."""
         enterprise = request.user.employee.enterprise
         branch_id = request.GET.get('branch')
-        today = timezone.now().date()
+        today = timezone.localdate()
         qs = ClosingCash.objects.filter(enterprise=enterprise, date=today)
         if branch_id:
             qs = qs.filter(branch_id=branch_id)
         serializer = ClosingCashSerializer(qs, many=True)
         return Response(serializer.data)
+
+
+class YesterdayClosingCashView(APIView):
+    """Preview (GET) and approve (POST) yesterday's closing cash for a branch. Admin only.
+
+    The amount is always calculated here from transactions dated up to yesterday, so
+    anything already entered today is left out.
+    """
+    permission_classes = [IsAdminRole]
+
+    def _load(self, request, branch_id):
+        """Return (branch, yesterday, error_response)."""
+        branch = Branch.objects.filter(id=branch_id, enterprise=request.user.employee.enterprise).first()
+        if not branch:
+            return None, None, Response({"detail": "Branch not found"}, status=status.HTTP_404_NOT_FOUND)
+        return branch, timezone.localdate() - timedelta(days=1), None
+
+    def get(self, request, branch):
+        branch, yesterday, error = self._load(request, branch)
+        if error:
+            return error
+        existing = ClosingCash.objects.filter(
+            enterprise=branch.enterprise, branch=branch, date=yesterday).order_by('-id').first()
+        if existing:
+            return Response({'date': yesterday, 'approved': True, 'amount': existing.amount})
+        report = build_income_expense_report(branch.enterprise, branch.id, yesterday, yesterday)
+        return Response({
+            'date': yesterday,
+            'approved': False,
+            'amount': report['net_cash_in_hand'],
+            'message': report.get('message'),
+        })
+
+    @transaction.atomic
+    def post(self, request, branch):
+        branch, yesterday, error = self._load(request, branch)
+        if error:
+            return error
+        # Lock the branch so a double click cannot store two closing cash rows
+        Branch.objects.select_for_update().get(pk=branch.pk)
+        if ClosingCash.objects.filter(enterprise=branch.enterprise, branch=branch, date=yesterday).exists():
+            return Response({"detail": "Yesterday is already approved."}, status=status.HTTP_409_CONFLICT)
+        report = build_income_expense_report(branch.enterprise, branch.id, yesterday, yesterday)
+        closing_cash = ClosingCash.objects.create(
+            enterprise=branch.enterprise, branch=branch, amount=report['net_cash_in_hand'])
+        # auto_now_add forces today's date on create, so the date has to be set afterwards
+        closing_cash.date = yesterday
+        closing_cash.save(update_fields=['date'])
+        return Response(ClosingCashSerializer(closing_cash).data, status=status.HTTP_201_CREATED)
 
 
 class NCMReport(APIView):

@@ -604,7 +604,7 @@ class SalesTransactionSerializer(serializers.ModelSerializer):
                 DebtorTransactionSerializer().create(base)
 
         if is_ncm and not old_is_ncm:
-            ncm = NCM.objects.filter(enterprise=instance.enterprise).first()
+            ncm = NCM.objects.filter(enterprise=instance.enterprise, branch=instance.branch).first()
             ncm_amount = instance.cod_amount - instance.delivery_charge
             if ncm_amount < instance.total_amount:
                 desc += f"(Prepaid)"
@@ -1274,12 +1274,21 @@ class NCMTransactionSerializer(serializers.ModelSerializer):
     
     @transaction.atomic
     def update(self, instance, validated_data):
+        # Read the saved row under a lock so the amount taken off is the one currently counted
+        old = NCMTransaction.objects.select_for_update(of=('self',)).get(pk=instance.pk)
 
         for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
         instance.refresh_from_db()
-        ncm = NCM.objects.filter(branch=instance.branch).first()
-        ncm.due = ncm.due + instance.amount if ncm.due is not None else instance.amount
-        ncm.save()
+
+        # Take the old amount off the due before adding the new one, as the branch may change too
+        for branch, change in ((old.branch, -(old.amount or 0)), (instance.branch, instance.amount or 0)):
+            ncm = NCM.objects.select_for_update().filter(branch=branch).first()
+            ncm.due = (ncm.due or 0) + change
+            ncm.save()
+        # Keep the link on the account that now holds the amount, as delete uses it
+        if instance.ncm_id != ncm.id:
+            instance.ncm = ncm
+            instance.save(update_fields=['ncm'])
         return instance

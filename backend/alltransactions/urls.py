@@ -71,6 +71,7 @@ urlpatterns = [
     path('income-expense-report/', views.IncomeExpenseReportView.as_view(), name='incomeexpensereport'),
     path('income-expense-report/branch/<int:branch>/', views.IncomeExpenseReportView.as_view(), name='incomeexpensereport'),
     path('closing-cash/', views.ClosingCashView.as_view(), name='closingcash'),
+    path('closing-cash/yesterday/branch/<int:branch>/', views.YesterdayClosingCashView.as_view(), name='yesterdayclosingcash'),
 
     # NCM endpoints (statement + transactions)
     path('ncm/statement/', views.NCMReport.as_view(), name='ncmstatement'),

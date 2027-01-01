@@ -57,6 +57,11 @@ const AllIncomeExpenseReport = () => {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [isApproved, setIsApproved] = useState(false);
   const [approveStatus, setApproveStatus] = useState(null);
+  // { date, approved, amount, message } for yesterday; only loads for admins
+  const [yesterday, setYesterday] = useState(null);
+  const [yesterdayOpen, setYesterdayOpen] = useState(false);
+  const [yesterdayBusy, setYesterdayBusy] = useState(false);
+  const [yesterdayError, setYesterdayError] = useState("");
   const api = useAxios();
   const navigate = useNavigate();
   const methodColor = {
@@ -110,6 +115,7 @@ const AllIncomeExpenseReport = () => {
     try {
       const r = await api.get("enterprise/role/");
       setRole(r.data);
+      if (r.data === "Admin") fetchYesterday();
     } catch (e) {
       // silently fail; button will not render
     }
@@ -214,6 +220,46 @@ console.log(data);
     setTimeout(() => setApproveStatus(null), 4000);
   };
 
+  const fetchYesterday = async () => {
+    const response = await api
+      .get(`alltransaction/closing-cash/yesterday/branch/${branchId}/`)
+      .catch(() => null);
+    setYesterday(response?.data ?? null);
+    return response?.data ?? null;
+  };
+
+  const openYesterdayDialog = async () => {
+    setYesterdayError("");
+    setYesterdayBusy(true);
+    // Refresh first so the dialog shows the amount that will be saved
+    const latest = await fetchYesterday();
+    setYesterdayBusy(false);
+    if (!latest) {
+      setYesterdayError("Could not load yesterday's closing cash. Try again.");
+    } else if (!latest.approved) {
+      setYesterdayOpen(true);
+    }
+  };
+
+  const handleApproveYesterday = async () => {
+    setYesterdayError("");
+    setYesterdayBusy(true);
+    try {
+      await api.post(
+        `alltransaction/closing-cash/yesterday/branch/${branchId}/`,
+      );
+      setYesterdayOpen(false);
+      fetchYesterday();
+      fetchIncomeExpenseData();
+    } catch (e) {
+      setYesterdayError(
+        e.response?.data?.detail || "Failed to approve yesterday. Try again.",
+      );
+    } finally {
+      setYesterdayBusy(false);
+    }
+  };
+
   const handleDownloadCSV = () => {
     if (!data || !data.transactions.length) return;
     let csv = "Date,Bill No,Type,Status,Method,Description,Net Amount\n";
@@ -302,6 +348,22 @@ console.log(data);
                 <CheckCircle className="mr-2 h-4 w-4" />{" "}
                 {approveStatus ? approveStatus : isApproved ? "Approved" : "Approve"}
               </Button>
+              <Button
+                onClick={openYesterdayDialog}
+                disabled={yesterdayBusy || yesterday?.approved}
+                variant="outline"
+                className={`${
+                  yesterday?.approved
+                    ? "bg-red-600 hover:bg-red-700"
+                    : "bg-amber-600 hover:bg-amber-700"
+                } text-white border-none disabled:opacity-50`}
+              >
+                <CheckCircle className="mr-2 h-4 w-4" />{" "}
+                {yesterday?.approved ? "Yesterday Approved" : "Approve Yesterday"}
+              </Button>
+              {yesterdayError && !yesterdayOpen && (
+                <span className="text-sm text-red-400">{yesterdayError}</span>
+              )}
             </div>
           )}
           {message && (
@@ -640,6 +702,46 @@ console.log(data);
               className="bg-emerald-600 hover:bg-emerald-700 text-white"
             >
               Confirm
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Yesterday Confirmation Dialog */}
+      <Dialog open={yesterdayOpen} onOpenChange={setYesterdayOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Approve Yesterday&apos;s Closing Cash</DialogTitle>
+            <DialogDescription>
+              Store{" "}
+              {yesterday?.amount?.toLocaleString("en-US", {
+                style: "currency",
+                currency: "NPR",
+              })}{" "}
+              as the closing cash for {yesterday?.date}? Today&apos;s transactions are
+              not included.
+            </DialogDescription>
+          </DialogHeader>
+          {yesterday?.message && (
+            <p className="text-sm text-amber-600">{yesterday.message}</p>
+          )}
+          {yesterdayError && (
+            <p className="text-sm text-red-600">{yesterdayError}</p>
+          )}
+          <DialogFooter className="flex justify-end space-x-3">
+            <Button
+              variant="outline"
+              onClick={() => setYesterdayOpen(false)}
+              className="border-slate-600 text-black hover:bg-slate-700"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleApproveYesterday}
+              disabled={yesterdayBusy}
+              className="bg-emerald-600 hover:bg-emerald-700 text-white"
+            >
+              {yesterdayBusy ? "Saving..." : "Confirm"}
             </Button>
           </DialogFooter>
         </DialogContent>
